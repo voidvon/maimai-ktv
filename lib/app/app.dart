@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import '../core/localization/locale_controller.dart';
+import '../features/cast/application/cast_controller.dart';
 import '../features/ktv/application/ktv_controller.dart';
 import '../features/update/application/update_controller.dart';
 import '../features/ktv/presentation/ktv_shell.dart';
@@ -20,12 +21,18 @@ class KtvApp extends StatefulWidget {
 }
 
 class _KtvAppState extends State<KtvApp> {
-  late final KtvController _controller = createKtvController();
+  late final CastController _castController = createCastController();
+  late final KtvController _controller = createKtvController(
+    playerController: createCastPlayerController(
+      castController: _castController,
+    ),
+  );
   late final UpdateController _updateController = createUpdateController();
 
   @override
   void initState() {
     super.initState();
+    unawaited(_castController.initialize());
     unawaited(_updateController.initialize());
   }
 
@@ -65,6 +72,7 @@ class _KtvAppState extends State<KtvApp> {
           ),
           home: KtvShell(
             controller: _controller,
+            castController: _castController,
             updateController: _updateController,
             localeController: widget.localeController,
           ),
@@ -77,6 +85,7 @@ class _KtvAppState extends State<KtvApp> {
   void dispose() {
     _updateController.dispose();
     _controller.dispose();
+    _castController.dispose();
     super.dispose();
   }
 }

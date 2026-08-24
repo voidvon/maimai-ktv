@@ -339,6 +339,48 @@ abstract class AppLocalizations {
   /// **'切歌'**
   String get skip;
 
+  /// No description provided for @cast.
+  ///
+  /// In zh, this message translates to:
+  /// **'投屏'**
+  String get cast;
+
+  /// No description provided for @castDevice.
+  ///
+  /// In zh, this message translates to:
+  /// **'电视'**
+  String get castDevice;
+
+  /// No description provided for @castPreparing.
+  ///
+  /// In zh, this message translates to:
+  /// **'准备 {progress}%'**
+  String castPreparing(int progress);
+
+  /// No description provided for @castConnected.
+  ///
+  /// In zh, this message translates to:
+  /// **'投至{device}'**
+  String castConnected(String device);
+
+  /// No description provided for @disconnectCast.
+  ///
+  /// In zh, this message translates to:
+  /// **'断开投屏'**
+  String get disconnectCast;
+
+  /// No description provided for @disconnectCastMessage.
+  ///
+  /// In zh, this message translates to:
+  /// **'停止在 {device} 上播放并返回本机？'**
+  String disconnectCastMessage(String device);
+
+  /// No description provided for @disconnect.
+  ///
+  /// In zh, this message translates to:
+  /// **'断开'**
+  String get disconnect;
+
   /// No description provided for @originalVocal.
   ///
   /// In zh, this message translates to:

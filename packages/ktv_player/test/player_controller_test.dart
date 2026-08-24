@@ -56,6 +56,7 @@ void main() {
 
     expect(controller.audioOutputMode, AudioOutputMode.accompaniment);
     expect(controller.hasMedia, isTrue);
+    expect(controller.resumedExistingSessionOnLastOpen, isFalse);
   });
 
   test('toggleAudioOutputMode switches back to original', () async {

@@ -786,6 +786,9 @@ class KtvController extends ChangeNotifier {
       await playerController.openMedia(
         MediaSource(path: media.localPath, displayName: media.displayName),
       );
+      if (playerController.resumedExistingSessionOnLastOpen) {
+        return;
+      }
       final double progress = session.playbackProgress.clamp(0.0, 1.0);
       if (progress > 0) {
         await playerController.seekToProgress(progress >= 1 ? 0.999 : progress);

@@ -8,6 +8,8 @@ import '../../../core/localization/locale_controller.dart';
 import '../../../core/localization/localization_extensions.dart';
 import '../../../core/models/song.dart';
 import '../../../core/presentation/center_overlay_toast.dart';
+import '../../cast/application/cast_controller.dart';
+import '../../cast/presentation/cast_scope.dart';
 import '../../media_library/data/baidu_pan/baidu_pan_app_config.dart';
 import '../../media_library/data/baidu_pan/baidu_pan_http_api_client.dart';
 import '../../media_library/data/baidu_pan/baidu_pan_oauth_repository.dart';
@@ -40,11 +42,13 @@ class KtvShell extends StatefulWidget {
   const KtvShell({
     super.key,
     required this.controller,
+    required this.castController,
     required this.updateController,
     required this.localeController,
   });
 
   final KtvController controller;
+  final CastController castController;
   final UpdateController updateController;
   final LocaleController localeController;
 
@@ -58,10 +62,12 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
   static const double _landscapeSongBookShellMaxWidth = 1120;
 
   late final KtvController _controller;
+  late final CastController _castController;
   late final KtvSearchCoordinator _searchCoordinator;
   late final KtvPreviewCoordinator _previewCoordinator;
   AppLifecycleState _appLifecycleState = AppLifecycleState.resumed;
   bool _shouldRestorePlaybackAfterBackground = false;
+  String? _lastDisplayedCastError;
   final Set<String> _backgroundInterruptedDownloadKeys = <String>{};
   final Map<String, DateTime> _suppressedDownloadErrorsUntil =
       <String, DateTime>{};
@@ -70,6 +76,7 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     _controller = widget.controller;
+    _castController = widget.castController;
     WidgetsBinding.instance.addObserver(this);
     _searchCoordinator = KtvSearchCoordinator(
       onQueryChanged: _controller.setSearchQuery,
@@ -78,13 +85,16 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
       controller: _controller.playerController,
       routeResolver: () => _controller.route,
     );
+    _castController.addListener(_handleCastStateChanged);
     unawaited(_controller.initialize());
+    unawaited(_castController.initialize());
   }
 
   @override
   void dispose() {
     unawaited(_previewCoordinator.disposeCoordinator());
     WidgetsBinding.instance.removeObserver(this);
+    _castController.removeListener(_handleCastStateChanged);
     _searchCoordinator.dispose();
     _previewCoordinator.dispose();
     super.dispose();
@@ -102,7 +112,9 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
     _pruneExpiredSuppressedDownloadErrors();
     if (_isBackgroundLifecycle(state) &&
         !_isBackgroundLifecycle(previousState)) {
-      final bool shouldStopPlayback = _controller.playerController.isPlaying;
+      final bool shouldStopPlayback =
+          _controller.playerController.isPlaying &&
+          !_castController.isConnected;
       _shouldRestorePlaybackAfterBackground = shouldStopPlayback;
       final Set<String> downloadKeys = _controller.downloadingSongs
           .where((DownloadingSongItem item) => item.isDownloading)
@@ -225,6 +237,76 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
 
   void _toggleAudioMode() {
     _controller.toggleAudioMode();
+  }
+
+  void _handleCastStateChanged() {
+    final String? error = _castController.state.error;
+    if (error == null) {
+      _lastDisplayedCastError = null;
+      return;
+    }
+    if (error == _lastDisplayedCastError) {
+      return;
+    }
+    _lastDisplayedCastError = error;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.maybeOf(
+        context,
+      )?.showSnackBar(SnackBar(content: Text(error)));
+    });
+  }
+
+  Future<void> _handleCastPressed() async {
+    if (_castController.isConnected) {
+      final bool shouldDisconnect =
+          await showDialog<bool>(
+            context: context,
+            builder: (BuildContext dialogContext) => AlertDialog(
+              title: Text(context.l10n.disconnectCast),
+              content: Text(
+                context.l10n.disconnectCastMessage(
+                  _castController.state.deviceName ?? context.l10n.castDevice,
+                ),
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: Text(context.l10n.cancel),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(true),
+                  child: Text(context.l10n.disconnect),
+                ),
+              ],
+            ),
+          ) ??
+          false;
+      if (!shouldDisconnect) {
+        return;
+      }
+      try {
+        await _castController.disconnect();
+      } catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(error.toString())));
+        }
+      }
+      return;
+    }
+    try {
+      await _castController.showDevicePicker();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
   }
 
   void _restartPlayback() {
@@ -673,186 +755,192 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
       animation: Listenable.merge(<Listenable>[
         _controller,
         _previewCoordinator,
+        _castController,
       ]),
       builder: (BuildContext context, Widget? child) {
         _searchCoordinator.syncFromQuery(_controller.searchQuery);
         final SongBookViewModel songBookViewModel = _buildSongBookViewModel();
         final SongBookCallbacks songBookCallbacks = _buildSongBookCallbacks();
         _previewCoordinator.schedulePreviewViewportSync();
-        return PopScope<void>(
-          canPop:
-              !_previewCoordinator.isPreviewFullscreen &&
-              !_controller.canNavigateBack,
-          onPopInvokedWithResult: (bool didPop, void result) {
-            if (didPop) {
-              return;
-            }
-            if (_previewCoordinator.isPreviewFullscreen) {
-              _exitPreviewFullscreen();
-              return;
-            }
-            unawaited(_handleNavigateBack());
-          },
-          child: Scaffold(
-            body: DecoratedBox(
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: <Color>[
-                    Color(0xFF150028),
-                    Color(0xFF090014),
-                    Color(0xFF05000C),
+        return CastScope(
+          controller: _castController,
+          onCastPressed: () => unawaited(_handleCastPressed()),
+          child: PopScope<void>(
+            canPop:
+                !_previewCoordinator.isPreviewFullscreen &&
+                !_controller.canNavigateBack,
+            onPopInvokedWithResult: (bool didPop, void result) {
+              if (didPop) {
+                return;
+              }
+              if (_previewCoordinator.isPreviewFullscreen) {
+                _exitPreviewFullscreen();
+                return;
+              }
+              unawaited(_handleNavigateBack());
+            },
+            child: Scaffold(
+              body: DecoratedBox(
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: <Color>[
+                      Color(0xFF150028),
+                      Color(0xFF090014),
+                      Color(0xFF05000C),
+                    ],
+                  ),
+                ),
+                child: Stack(
+                  key: _previewCoordinator.shellStackKey,
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    const KtvAtmosphereBackground(),
+                    SafeArea(
+                      minimum: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+                      child: LayoutBuilder(
+                        builder:
+                            (BuildContext context, BoxConstraints constraints) {
+                              final Orientation orientation =
+                                  MediaQuery.orientationOf(context);
+                              final bool isLandscape =
+                                  orientation == Orientation.landscape;
+                              _previewCoordinator
+                                  .syncSystemStatusBarForOrientation(
+                                    orientation,
+                                  );
+                              final bool useWideLayout =
+                                  isLandscape || constraints.maxWidth >= 860;
+                              final bool useLandscapeSongBookLayout =
+                                  isLandscape &&
+                                  _controller.route != KtvRoute.home;
+                              final double columnGap =
+                                  constraints.maxWidth < 760 ? 16 : 28;
+                              final double shellMaxWidth =
+                                  useLandscapeSongBookLayout
+                                  ? _landscapeSongBookShellMaxWidth
+                                  : _wideShellMaxWidth;
+                              final double effectiveShellWidth = math.min(
+                                constraints.maxWidth,
+                                shellMaxWidth,
+                              );
+                              final double candidateSidePanelWidth =
+                                  (effectiveShellWidth * 0.36)
+                                      .clamp(220.0, 304.0)
+                                      .toDouble();
+                              final double maxAllowedSidePanelWidth = math.max(
+                                180,
+                                effectiveShellWidth - columnGap - 260,
+                              );
+                              final _WidePanelLayout wideSongBookPanelLayout =
+                                  _resolveWideSongBookPanelLayout(
+                                    availableWidth: effectiveShellWidth,
+                                    columnGap: columnGap,
+                                  );
+                              final double sidePanelWidth =
+                                  useLandscapeSongBookLayout
+                                  ? wideSongBookPanelLayout.leftWidth
+                                  : math.min(
+                                      candidateSidePanelWidth,
+                                      maxAllowedSidePanelWidth,
+                                    );
+                              final double rightPanelWidth =
+                                  useLandscapeSongBookLayout
+                                  ? wideSongBookPanelLayout.rightWidth
+                                  : effectiveShellWidth -
+                                        sidePanelWidth -
+                                        columnGap;
+                              final bool compactWideHomePage =
+                                  rightPanelWidth < 520;
+                              final double minContentHeight = math.max(
+                                0,
+                                constraints.maxHeight - 158,
+                              );
+                              final Widget constrainedShell = ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: shellMaxWidth,
+                                ),
+                                child: GradientShell(
+                                  padding: EdgeInsets.zero,
+                                  child: useWideLayout
+                                      ? _controller.route == KtvRoute.home
+                                            ? _buildWideHomeLayout(
+                                                sidePanelWidth: sidePanelWidth,
+                                                columnGap: columnGap,
+                                                compactHomePage:
+                                                    compactWideHomePage,
+                                              )
+                                            : _buildWideSongBookLayout(
+                                                viewModel: songBookViewModel,
+                                                callbacks: songBookCallbacks,
+                                                sidePanelWidth: sidePanelWidth,
+                                                columnGap: columnGap,
+                                              )
+                                      : _buildCompactRouteLayout(),
+                                ),
+                              );
+                              final bool shouldUseCompactScroll =
+                                  !useWideLayout &&
+                                  _controller.route == KtvRoute.home;
+                              final bool shouldUseCompactFillLayout =
+                                  !useWideLayout &&
+                                  _controller.route != KtvRoute.home;
+                              final Widget routeShell = useWideLayout
+                                  ? Center(child: constrainedShell)
+                                  : Align(
+                                      alignment: Alignment.topCenter,
+                                      child: shouldUseCompactFillLayout
+                                          ? SizedBox(
+                                              width: math.min(
+                                                constraints.maxWidth,
+                                                _wideShellMaxWidth,
+                                              ),
+                                              height: constraints.maxHeight,
+                                              child: constrainedShell,
+                                            )
+                                          : constrainedShell,
+                                    );
+                              return Column(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: useWideLayout
+                                        ? routeShell
+                                        : shouldUseCompactScroll
+                                        ? SingleChildScrollView(
+                                            child: ConstrainedBox(
+                                              constraints: BoxConstraints(
+                                                minHeight: minContentHeight,
+                                              ),
+                                              child: routeShell,
+                                            ),
+                                          )
+                                        : routeShell,
+                                  ),
+                                ],
+                              );
+                            },
+                      ),
+                    ),
+                    if (_previewCoordinator.isPreviewFullscreen)
+                      const Positioned.fill(
+                        child: ColoredBox(color: Colors.black),
+                      ),
+                    if (_previewCoordinator.previewViewportRect != null)
+                      PreviewViewportHost(
+                        controller: _controller.playerController,
+                        previewSurface: _buildPreviewSurface(),
+                        rect: _previewCoordinator.previewViewportRect!,
+                        isFullscreen: _previewCoordinator.isPreviewFullscreen,
+                        onEnterFullscreen: _enterPreviewFullscreen,
+                        onBackToSongBook: _handleBackToSongBookFromFullscreen,
+                        onToggleAudioMode: _toggleAudioMode,
+                        onTogglePlayback: _togglePlayback,
+                        onRestartPlayback: _restartPlayback,
+                        onSkipSong: _skipCurrentSong,
+                      ),
                   ],
                 ),
-              ),
-              child: Stack(
-                key: _previewCoordinator.shellStackKey,
-                fit: StackFit.expand,
-                children: <Widget>[
-                  const KtvAtmosphereBackground(),
-                  SafeArea(
-                    minimum: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-                    child: LayoutBuilder(
-                      builder:
-                          (BuildContext context, BoxConstraints constraints) {
-                            final Orientation orientation =
-                                MediaQuery.orientationOf(context);
-                            final bool isLandscape =
-                                orientation == Orientation.landscape;
-                            _previewCoordinator
-                                .syncSystemStatusBarForOrientation(orientation);
-                            final bool useWideLayout =
-                                isLandscape || constraints.maxWidth >= 860;
-                            final bool useLandscapeSongBookLayout =
-                                isLandscape &&
-                                _controller.route != KtvRoute.home;
-                            final double columnGap = constraints.maxWidth < 760
-                                ? 16
-                                : 28;
-                            final double shellMaxWidth =
-                                useLandscapeSongBookLayout
-                                ? _landscapeSongBookShellMaxWidth
-                                : _wideShellMaxWidth;
-                            final double effectiveShellWidth = math.min(
-                              constraints.maxWidth,
-                              shellMaxWidth,
-                            );
-                            final double candidateSidePanelWidth =
-                                (effectiveShellWidth * 0.36)
-                                    .clamp(220.0, 304.0)
-                                    .toDouble();
-                            final double maxAllowedSidePanelWidth = math.max(
-                              180,
-                              effectiveShellWidth - columnGap - 260,
-                            );
-                            final _WidePanelLayout wideSongBookPanelLayout =
-                                _resolveWideSongBookPanelLayout(
-                                  availableWidth: effectiveShellWidth,
-                                  columnGap: columnGap,
-                                );
-                            final double sidePanelWidth =
-                                useLandscapeSongBookLayout
-                                ? wideSongBookPanelLayout.leftWidth
-                                : math.min(
-                                    candidateSidePanelWidth,
-                                    maxAllowedSidePanelWidth,
-                                  );
-                            final double rightPanelWidth =
-                                useLandscapeSongBookLayout
-                                ? wideSongBookPanelLayout.rightWidth
-                                : effectiveShellWidth -
-                                      sidePanelWidth -
-                                      columnGap;
-                            final bool compactWideHomePage =
-                                rightPanelWidth < 520;
-                            final double minContentHeight = math.max(
-                              0,
-                              constraints.maxHeight - 158,
-                            );
-                            final Widget constrainedShell = ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxWidth: shellMaxWidth,
-                              ),
-                              child: GradientShell(
-                                padding: EdgeInsets.zero,
-                                child: useWideLayout
-                                    ? _controller.route == KtvRoute.home
-                                          ? _buildWideHomeLayout(
-                                              sidePanelWidth: sidePanelWidth,
-                                              columnGap: columnGap,
-                                              compactHomePage:
-                                                  compactWideHomePage,
-                                            )
-                                          : _buildWideSongBookLayout(
-                                              viewModel: songBookViewModel,
-                                              callbacks: songBookCallbacks,
-                                              sidePanelWidth: sidePanelWidth,
-                                              columnGap: columnGap,
-                                            )
-                                    : _buildCompactRouteLayout(),
-                              ),
-                            );
-                            final bool shouldUseCompactScroll =
-                                !useWideLayout &&
-                                _controller.route == KtvRoute.home;
-                            final bool shouldUseCompactFillLayout =
-                                !useWideLayout &&
-                                _controller.route != KtvRoute.home;
-                            final Widget routeShell = useWideLayout
-                                ? Center(child: constrainedShell)
-                                : Align(
-                                    alignment: Alignment.topCenter,
-                                    child: shouldUseCompactFillLayout
-                                        ? SizedBox(
-                                            width: math.min(
-                                              constraints.maxWidth,
-                                              _wideShellMaxWidth,
-                                            ),
-                                            height: constraints.maxHeight,
-                                            child: constrainedShell,
-                                          )
-                                        : constrainedShell,
-                                  );
-                            return Column(
-                              children: <Widget>[
-                                Expanded(
-                                  child: useWideLayout
-                                      ? routeShell
-                                      : shouldUseCompactScroll
-                                      ? SingleChildScrollView(
-                                          child: ConstrainedBox(
-                                            constraints: BoxConstraints(
-                                              minHeight: minContentHeight,
-                                            ),
-                                            child: routeShell,
-                                          ),
-                                        )
-                                      : routeShell,
-                                ),
-                              ],
-                            );
-                          },
-                    ),
-                  ),
-                  if (_previewCoordinator.isPreviewFullscreen)
-                    const Positioned.fill(
-                      child: ColoredBox(color: Colors.black),
-                    ),
-                  if (_previewCoordinator.previewViewportRect != null)
-                    PreviewViewportHost(
-                      controller: _controller.playerController,
-                      previewSurface: _buildPreviewSurface(),
-                      rect: _previewCoordinator.previewViewportRect!,
-                      isFullscreen: _previewCoordinator.isPreviewFullscreen,
-                      onEnterFullscreen: _enterPreviewFullscreen,
-                      onBackToSongBook: _handleBackToSongBookFromFullscreen,
-                      onToggleAudioMode: _toggleAudioMode,
-                      onTogglePlayback: _togglePlayback,
-                      onRestartPlayback: _restartPlayback,
-                      onSkipSong: _skipCurrentSong,
-                    ),
-                ],
               ),
             ),
           ),

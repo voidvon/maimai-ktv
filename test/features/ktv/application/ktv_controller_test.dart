@@ -1,7 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ktv2/ktv2.dart';
 import 'package:maimai_ktv/core/models/song.dart';
 import 'package:maimai_ktv/features/ktv/application/download_manager_models.dart';
 import 'package:maimai_ktv/features/ktv/application/ktv_controller.dart';
+import 'package:maimai_ktv/features/ktv/application/playback_session_store.dart';
 import 'package:maimai_ktv/features/media_library/data/cloud/cloud_song_download_service.dart';
 import 'package:maimai_ktv/features/song_profile/data/song_profile_repository.dart';
 
@@ -473,7 +475,86 @@ void main() {
         );
       },
     );
+
+    test(
+      'restore keeps an already-active playback session authoritative',
+      () async {
+        final Song song = buildLocalSong(
+          title: '继续播放',
+          artist: '测试歌手',
+          mediaPath: '/music/resumed.mp4',
+        );
+        final _ResumedSessionPlayerController player =
+            _ResumedSessionPlayerController();
+        final KtvController controller = KtvController(
+          mediaLibraryRepository: createTestMediaLibraryRepository(),
+          aggregatedLibraryRepository: FakeAggregatedLibraryRepository(),
+          songProfileRepository: _FakeSongProfileRepository(),
+          playerController: player,
+          downloadTaskStore: MemoryDownloadTaskStore(),
+          playbackSessionStore: MemoryPlaybackSessionStore(
+            initialSession: PersistedPlaybackSession(
+              queuedSongs: <Song>[song],
+              playbackProgress: 0.25,
+              wasPlaying: false,
+              audioOutputMode: AudioOutputMode.original,
+            ),
+          ),
+        );
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+
+        expect(player.currentMediaPath, '/music/resumed.mp4');
+        expect(player.playbackPosition, const Duration(minutes: 2));
+        expect(player.audioOutputMode, AudioOutputMode.accompaniment);
+        expect(player.isPlaying, isTrue);
+        expect(player.seekCalls, 0);
+        expect(player.audioModeCalls, 0);
+        expect(player.toggleCalls, 0);
+      },
+    );
   });
+}
+
+class _ResumedSessionPlayerController extends FakePlayerController {
+  int seekCalls = 0;
+  int audioModeCalls = 0;
+  int toggleCalls = 0;
+
+  @override
+  bool get resumedExistingSessionOnLastOpen => true;
+
+  @override
+  Future<void> openMedia(MediaSource source) async {
+    setState(
+      PlayerState(
+        currentMediaPath: source.path,
+        isPlaying: true,
+        playbackPosition: const Duration(minutes: 2),
+        playbackDuration: const Duration(minutes: 4),
+        audioOutputMode: AudioOutputMode.accompaniment,
+      ),
+    );
+  }
+
+  @override
+  Future<void> seekToProgress(double progress) async {
+    seekCalls += 1;
+    await super.seekToProgress(progress);
+  }
+
+  @override
+  Future<void> applyAudioOutputMode(AudioOutputMode mode) async {
+    audioModeCalls += 1;
+    await super.applyAudioOutputMode(mode);
+  }
+
+  @override
+  Future<void> togglePlayback() async {
+    toggleCalls += 1;
+    await super.togglePlayback();
+  }
 }
 
 class _FakeSongProfileRepository extends SongProfileRepository {

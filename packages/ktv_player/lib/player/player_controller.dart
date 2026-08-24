@@ -28,6 +28,9 @@ abstract class PlayerController extends ChangeNotifier {
   String get audioModeDescription => state.audioModeDescription;
   String? get currentMediaPath => state.currentMediaPath;
 
+  /// Whether the latest [openMedia] resumed an already-active playback session.
+  bool get resumedExistingSessionOnLastOpen => false;
+
   Future<void> openMedia(MediaSource source);
   Future<void> togglePlayback();
   Future<void> stopPlayback() async {

@@ -135,6 +135,33 @@ class AppLocalizationsZh extends AppLocalizations {
   String get skip => '切歌';
 
   @override
+  String get cast => '投屏';
+
+  @override
+  String get castDevice => '电视';
+
+  @override
+  String castPreparing(int progress) {
+    return '准备 $progress%';
+  }
+
+  @override
+  String castConnected(String device) {
+    return '投至$device';
+  }
+
+  @override
+  String get disconnectCast => '断开投屏';
+
+  @override
+  String disconnectCastMessage(String device) {
+    return '停止在 $device 上播放并返回本机？';
+  }
+
+  @override
+  String get disconnect => '断开';
+
+  @override
   String get originalVocal => '原唱';
 
   @override
@@ -784,6 +811,33 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get skip => '切歌';
+
+  @override
+  String get cast => '投屏';
+
+  @override
+  String get castDevice => '電視';
+
+  @override
+  String castPreparing(int progress) {
+    return '準備 $progress%';
+  }
+
+  @override
+  String castConnected(String device) {
+    return '投至$device';
+  }
+
+  @override
+  String get disconnectCast => '斷開投屏';
+
+  @override
+  String disconnectCastMessage(String device) {
+    return '停止在 $device 上播放並返回本機？';
+  }
+
+  @override
+  String get disconnect => '斷開';
 
   @override
   String get originalVocal => '原唱';

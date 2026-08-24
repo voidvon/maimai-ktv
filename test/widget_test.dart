@@ -5,6 +5,8 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maimai_ktv/core/localization/locale_controller.dart';
 import 'package:maimai_ktv/core/localization/locale_preference_store.dart';
+import 'package:maimai_ktv/features/cast/application/cast_controller.dart';
+import 'package:maimai_ktv/features/cast/data/cast_platform.dart';
 import 'package:maimai_ktv/features/ktv/application/ktv_controller.dart';
 import 'package:maimai_ktv/features/ktv/presentation/home_page.dart';
 import 'package:maimai_ktv/features/ktv/presentation/ktv_shell.dart';
@@ -59,7 +61,11 @@ void main() {
         resolvedLocaleController.setLocale(LocaleController.simplifiedChinese),
       );
     }
+    final CastController castController = CastController(
+      platform: const _FakeCastPlatform(),
+    );
     addTearDown(resolvedLocaleController.dispose);
+    addTearDown(castController.dispose);
     return AnimatedBuilder(
       animation: resolvedLocaleController,
       builder: (BuildContext context, _) => MaterialApp(
@@ -73,6 +79,7 @@ void main() {
         ],
         home: KtvShell(
           controller: controller,
+          castController: castController,
           updateController: updateController,
           localeController: resolvedLocaleController,
         ),
@@ -265,6 +272,21 @@ void main() {
       );
     },
   );
+}
+
+class _FakeCastPlatform implements CastPlatform {
+  const _FakeCastPlatform();
+
+  @override
+  Stream<Map<Object?, Object?>> get snapshots => const Stream.empty();
+
+  @override
+  Future<Map<Object?, Object?>?> invoke(
+    String method, [
+    Map<String, Object?>? arguments,
+  ]) async {
+    return <Object?, Object?>{'isSupported': false};
+  }
 }
 
 class _FakeVersionSource implements AppVersionSource {

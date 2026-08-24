@@ -87,6 +87,7 @@ void main() {
       final KtvPreviewCoordinator coordinator = KtvPreviewCoordinator(
         controller: _TestPlayerController(),
         routeResolver: () => KtvRoute.home,
+        fullscreenDelegate: FakePreviewFullscreenDelegate(),
       );
       addTearDown(() async {
         await coordinator.disposeCoordinator();
@@ -99,13 +100,10 @@ void main() {
       await coordinator.exitPreviewFullscreen();
 
       expect(orientationCalls.length, greaterThanOrEqualTo(3));
-      expect(
-        orientationCalls[orientationCalls.length - 2],
-        <String>[
-          'DeviceOrientation.portraitUp',
-          'DeviceOrientation.portraitDown',
-        ],
-      );
+      expect(orientationCalls[orientationCalls.length - 2], <String>[
+        'DeviceOrientation.portraitUp',
+        'DeviceOrientation.portraitDown',
+      ]);
       expect(orientationCalls.last, isEmpty);
     },
   );

@@ -2,6 +2,8 @@ import 'package:ktv2/ktv2.dart';
 
 import '../features/ktv/application/ktv_controller.dart';
 import '../features/ktv/application/playable_song_resolver.dart';
+import '../features/cast/application/cast_controller.dart';
+import '../features/cast/application/cast_player_controller.dart';
 import '../features/media_library/data/aggregated_library_repository.dart';
 import '../features/media_library/data/baidu_pan/baidu_pan_app_config.dart';
 import '../features/media_library/data/baidu_pan/baidu_pan_http_api_client.dart';
@@ -40,6 +42,18 @@ import '../features/update/application/update_service.dart';
 import '../features/update/data/update_manifest_client.dart';
 import '../features/update/data/update_manifest_config.dart';
 import '../features/update/domain/app_update_info.dart';
+
+CastController createCastController() => CastController();
+
+PlayerController createCastPlayerController({
+  required CastController castController,
+  PlayerController? localController,
+}) {
+  return CastPlayerController(
+    localController: localController ?? createPlayerController(),
+    castController: castController,
+  );
+}
 
 KtvController createKtvController({
   MediaLibraryRepository? mediaLibraryRepository,

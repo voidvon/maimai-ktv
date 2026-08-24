@@ -20,6 +20,7 @@ import android.provider.Settings
 import android.view.Surface
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
+import com.virjay.ktv.cast.KtvCastHost
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -176,6 +177,7 @@ class MainActivity : FlutterActivity() {
 
     private var pendingVideoPickerResult: MethodChannel.Result? = null
     private var pendingDirectoryPickerResult: MethodChannel.Result? = null
+    private var castHost: KtvCastHost? = null
     private val songIndexDatabase by lazy { SongIndexDatabaseHelper(this) }
     private val hanLatinTransliterator: Transliterator? by lazy {
         runCatching { Transliterator.getInstance("Han-Latin; Latin-ASCII") }.getOrNull()
@@ -184,6 +186,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        castHost = KtvCastHost(this, flutterEngine.dartExecutor.binaryMessenger)
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -371,6 +375,12 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        castHost?.dispose()
+        castHost = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     private fun resolveLandscapeOrientation(): Int {

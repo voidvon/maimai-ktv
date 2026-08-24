@@ -65,6 +65,9 @@ android {
 
 dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
+    implementation("androidx.appcompat:appcompat:1.7.1")
+    implementation("com.google.android.gms:play-services-cast-framework:22.3.1")
+    implementation("org.videolan.android:libvlc-all:3.6.0")
 }
 
 flutter {

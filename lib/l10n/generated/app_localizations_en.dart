@@ -137,6 +137,33 @@ class AppLocalizationsEn extends AppLocalizations {
   String get skip => 'Skip';
 
   @override
+  String get cast => 'Cast';
+
+  @override
+  String get castDevice => 'TV';
+
+  @override
+  String castPreparing(int progress) {
+    return 'Preparing $progress%';
+  }
+
+  @override
+  String castConnected(String device) {
+    return 'Casting to $device';
+  }
+
+  @override
+  String get disconnectCast => 'Stop casting';
+
+  @override
+  String disconnectCastMessage(String device) {
+    return 'Stop playback on $device and return to this device?';
+  }
+
+  @override
+  String get disconnect => 'Disconnect';
+
+  @override
   String get originalVocal => 'Original';
 
   @override

@@ -15,4 +15,13 @@
     <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
         <item name="android:windowBackground">?android:colorBackground</item>
     </style>
+
+    <!-- MediaRouter requires AppCompat colors and an opaque background for contrast checks. -->
+    <style name="KtvCastChooserTheme" parent="Theme.AppCompat.Light.Dialog.Alert">
+        <item name="android:colorBackground">#FFFFFFFF</item>
+        <item name="colorPrimary">#FF6A4B00</item>
+        <item name="colorPrimaryDark">#FF3F2D00</item>
+        <item name="colorAccent">#FF6A4B00</item>
+        <item name="android:colorAccent">#FF6A4B00</item>
+    </style>
 </resources>

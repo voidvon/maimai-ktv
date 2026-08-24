@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:ktv2/ktv2.dart';
 
 import '../../../core/localization/localization_extensions.dart';
+import '../../cast/presentation/cast_scope.dart';
 import '../application/ktv_controller.dart';
 import 'home_page.dart';
 import 'ktv_presentation_helpers.dart';
@@ -386,6 +387,9 @@ class _PreviewViewportHostState extends State<PreviewViewportHost> {
                               ),
                               animation: widget.controller,
                               builder: (BuildContext context, Widget? child) {
+                                final CastScope? castScope = CastScope.maybeOf(
+                                  context,
+                                );
                                 final bool hasMedia =
                                     widget.controller.hasMedia &&
                                     widget.controller.playbackDuration >
@@ -409,6 +413,33 @@ class _PreviewViewportHostState extends State<PreviewViewportHost> {
                                               icon: Icons.arrow_back_rounded,
                                               onPressed: _handleBackToSongBook,
                                             ),
+                                            if (castScope != null &&
+                                                (castScope
+                                                        .controller
+                                                        .state
+                                                        .isSupported ||
+                                                    castScope
+                                                        .controller
+                                                        .state
+                                                        .isConnected)) ...<
+                                              Widget
+                                            >[
+                                              const SizedBox(width: 8),
+                                              FullscreenToolbarButton(
+                                                label: castScope.actionLabel(
+                                                  context,
+                                                ),
+                                                icon:
+                                                    castScope
+                                                        .controller
+                                                        .state
+                                                        .isConnected
+                                                    ? Icons.cast_connected
+                                                    : Icons.cast,
+                                                onPressed:
+                                                    castScope.onCastPressed,
+                                              ),
+                                            ],
                                             const SizedBox(width: 8),
                                             FullscreenToolbarButton(
                                               label:
@@ -438,6 +469,7 @@ class _PreviewViewportHostState extends State<PreviewViewportHost> {
                                                               .minPitchShiftSemitones
                                                   ? () => widget.controller
                                                         .shiftPitchBy(-1)
+                                                        .ignore()
                                                   : null,
                                             ),
                                             const SizedBox(width: 8),
@@ -450,9 +482,9 @@ class _PreviewViewportHostState extends State<PreviewViewportHost> {
                                               icon: Icons.music_note_rounded,
                                               onPressed:
                                                   widget.controller.hasMedia
-                                                  ? widget
-                                                        .controller
-                                                        .resetPitchShift
+                                                  ? () => widget.controller
+                                                        .resetPitchShift()
+                                                        .ignore()
                                                   : null,
                                             ),
                                             const SizedBox(width: 8),
@@ -468,6 +500,7 @@ class _PreviewViewportHostState extends State<PreviewViewportHost> {
                                                               .maxPitchShiftSemitones
                                                   ? () => widget.controller
                                                         .shiftPitchBy(1)
+                                                        .ignore()
                                                   : null,
                                             ),
                                             const SizedBox(width: 8),

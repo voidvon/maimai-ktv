@@ -5,6 +5,7 @@ import 'package:ktv2/ktv2.dart';
 
 import '../../../core/localization/localization_extensions.dart';
 import '../../../core/models/artist.dart';
+import '../../cast/presentation/cast_scope.dart';
 
 class SongBookActionRow extends StatelessWidget {
   const SongBookActionRow({
@@ -32,6 +33,7 @@ class SongBookActionRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final CastScope? castScope = CastScope.maybeOf(context);
     return AnimatedBuilder(
       animation: controller,
       builder: (BuildContext context, Widget? child) {
@@ -47,6 +49,19 @@ class SongBookActionRow extends StatelessWidget {
                   icon: Icons.queue_music_rounded,
                   onPressed: onQueuePressed,
                 ),
+                if (castScope != null &&
+                    (castScope.controller.state.isSupported ||
+                        castScope.controller.state.isConnected)) ...<Widget>[
+                  const SizedBox(width: 4),
+                  ActionPill(
+                    key: const ValueKey<String>('cast-action'),
+                    label: castScope.actionLabel(context),
+                    icon: castScope.controller.state.isConnected
+                        ? Icons.cast_connected
+                        : Icons.cast,
+                    onPressed: castScope.onCastPressed,
+                  ),
+                ],
                 const SizedBox(width: 4),
                 ActionPill(
                   label:
@@ -65,7 +80,7 @@ class SongBookActionRow extends StatelessWidget {
                       controller.hasMedia &&
                           controller.pitchShiftSemitones >
                               PlayerController.minPitchShiftSemitones
-                      ? () => controller.shiftPitchBy(-1)
+                      ? () => controller.shiftPitchBy(-1).ignore()
                       : null,
                 ),
                 const SizedBox(width: 4),
@@ -75,7 +90,7 @@ class SongBookActionRow extends StatelessWidget {
                   ),
                   icon: Icons.music_note_rounded,
                   onPressed: controller.hasMedia
-                      ? controller.resetPitchShift
+                      ? () => controller.resetPitchShift().ignore()
                       : null,
                 ),
                 const SizedBox(width: 4),
@@ -86,7 +101,7 @@ class SongBookActionRow extends StatelessWidget {
                       controller.hasMedia &&
                           controller.pitchShiftSemitones <
                               PlayerController.maxPitchShiftSemitones
-                      ? () => controller.shiftPitchBy(1)
+                      ? () => controller.shiftPitchBy(1).ignore()
                       : null,
                 ),
                 const SizedBox(width: 4),

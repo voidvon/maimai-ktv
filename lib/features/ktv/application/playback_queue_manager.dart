@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:ktv2/ktv2.dart';
 
 import '../../../core/models/song.dart';
@@ -66,21 +64,21 @@ class PlaybackQueueManager {
     if (!playerController.hasMedia) {
       return;
     }
-    unawaited(playerController.togglePlayback());
+    playerController.togglePlayback().ignore();
   }
 
   void toggleAudioMode() {
     if (!playerController.hasMedia) {
       return;
     }
-    unawaited(playerController.toggleAudioOutputMode());
+    playerController.toggleAudioOutputMode().ignore();
   }
 
   void restartPlayback() {
     if (!playerController.hasMedia) {
       return;
     }
-    unawaited(_restartPlayback());
+    _restartPlayback().ignore();
   }
 
   Future<void> _restartPlayback() async {
