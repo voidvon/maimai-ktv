@@ -26,7 +26,16 @@ target_include_directories(${PLUGIN_NAME} INTERFACE
 )
 target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin)
 
-set(vlc_runtime_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/vlc/vlc-3.0.23")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$" OR
+   CMAKE_GENERATOR_PLATFORM MATCHES "^(ARM64|arm64|aarch64)$")
+  set(vlc_runtime_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/vlc/vlc-3.0.23-arm64")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64|amd64)$" OR
+       CMAKE_GENERATOR_PLATFORM MATCHES "^(x64|AMD64|x86_64|amd64)$")
+  set(vlc_runtime_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/vlc/vlc-3.0.23")
+else()
+  message(FATAL_ERROR "Unsupported Windows processor for VLC runtime: ${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+
 set(vlc_required_runtime_paths
   "libvlc.dll"
   "libvlccore.dll"

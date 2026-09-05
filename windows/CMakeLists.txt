@@ -2,6 +2,15 @@
 cmake_minimum_required(VERSION 3.14)
 project(mai_ktv LANGUAGES CXX)
 
+# Visual Studio sets CMAKE_SYSTEM_PROCESSOR from the host toolchain. Normalize
+# it from the selected generator platform before loading plugin subprojects so
+# architecture-specific native assets are selected for the target, not host.
+if(CMAKE_GENERATOR_PLATFORM MATCHES "^(ARM64|arm64|aarch64)$")
+  set(CMAKE_SYSTEM_PROCESSOR "ARM64")
+elseif(CMAKE_GENERATOR_PLATFORM MATCHES "^(x64|AMD64|x86_64|amd64)$")
+  set(CMAKE_SYSTEM_PROCESSOR "AMD64")
+endif()
+
 # Internal target name used by CMake. Keep this ASCII-safe.
 set(BINARY_NAME "maimai_ktv")
 

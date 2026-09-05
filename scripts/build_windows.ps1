@@ -108,12 +108,14 @@ function Get-ArchMatrix {
         [pscustomobject]@{
           Name = 'x64'
           CmakeArch = 'x64'
+          CmakeSystemProcessor = 'AMD64'
           FlutterTargetPlatform = 'windows-x64'
         }
       } else {
         [pscustomobject]@{
           Name = 'arm64'
           CmakeArch = 'ARM64'
+          CmakeSystemProcessor = 'ARM64'
           FlutterTargetPlatform = 'windows-arm64'
         }
       }
@@ -161,21 +163,40 @@ function Compress-DirectoryToZip {
     Remove-Item -Force $DestinationPath
   }
 
-  $tarCommand = Get-Command tar.exe -ErrorAction SilentlyContinue
-  if ($null -ne $tarCommand) {
-    Invoke-Step -FilePath $tarCommand.Source -Arguments @(
-      '-a',
-      '-c',
-      '-f',
-      $DestinationPath,
-      '-C',
-      $SourceDirectory,
-      '.'
-    )
-    return
-  }
+  Add-Type -AssemblyName System.IO.Compression
+  $sourcePath = (Resolve-Path $SourceDirectory).Path
+  $archiveRootName = [System.IO.Path]::GetFileNameWithoutExtension(
+    (Split-Path -Path $DestinationPath -Leaf)
+  )
+  $archiveStream = [System.IO.File]::Create($DestinationPath)
+  $archive = New-Object System.IO.Compression.ZipArchive(
+    $archiveStream,
+    [System.IO.Compression.ZipArchiveMode]::Create,
+    $false
+  )
 
-  Compress-Archive -Path (Join-Path $SourceDirectory '*') -DestinationPath $DestinationPath -CompressionLevel Optimal
+  try {
+    # Prefix every entry with a stable product directory inside the archive.
+    foreach ($file in Get-ChildItem -LiteralPath $sourcePath -Recurse -File) {
+      $relativePath = $file.FullName.Substring($sourcePath.Length).TrimStart('\')
+      $entryPath = "$archiveRootName/$($relativePath.Replace('\', '/'))"
+      $entry = $archive.CreateEntry(
+        $entryPath,
+        [System.IO.Compression.CompressionLevel]::Optimal
+      )
+      $inputStream = [System.IO.File]::OpenRead($file.FullName)
+      $outputStream = $entry.Open()
+      try {
+        $inputStream.CopyTo($outputStream)
+      } finally {
+        $outputStream.Dispose()
+        $inputStream.Dispose()
+      }
+    }
+  } finally {
+    $archive.Dispose()
+    $archiveStream.Dispose()
+  }
 }
 
 if ($env:OS -ne 'Windows_NT') {
@@ -237,6 +258,7 @@ foreach ($archConfig in $architectures) {
     '-B', $buildDir,
     '-G', $generator,
     '-A', $archConfig.CmakeArch,
+    "-DCMAKE_SYSTEM_PROCESSOR=$($archConfig.CmakeSystemProcessor)",
     "-DFLUTTER_TARGET_PLATFORM=$($archConfig.FlutterTargetPlatform)"
   )
 
