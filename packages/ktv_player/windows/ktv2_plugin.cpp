@@ -25,6 +25,11 @@ LRESULT CALLBACK VideoHostWindowProc(HWND hwnd,
                                      UINT message,
                                      WPARAM wparam,
                                      LPARAM lparam) {
+  // This also covers hit tests sent directly to the host. WS_DISABLED below
+  // excludes the entire VLC child-window tree from mouse input targeting.
+  if (message == WM_NCHITTEST) {
+    return HTTRANSPARENT;
+  }
   return DefWindowProc(hwnd, message, wparam, lparam);
 }
 
@@ -563,7 +568,8 @@ bool Ktv2Plugin::EnsureVideoWindowLocked() {
   RegisterClassW(&window_class);
 
   video_window_handle_ = CreateWindowExW(
-      0, kVideoHostWindowClassName, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+      0, kVideoHostWindowClassName, L"",
+      WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_DISABLED,
       0, 0, 1, 1, window_handle_, nullptr, window_class.hInstance, nullptr);
   if (video_window_handle_ == nullptr) {
     SetPlaybackErrorLocked("Windows VLC 预览子窗口创建失败。");

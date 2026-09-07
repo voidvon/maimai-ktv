@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:ktv2/ktv2.dart';
 
@@ -28,6 +29,7 @@ class PlayerProgressTrack extends StatefulWidget {
     required this.thickness,
     required this.barHeight,
     this.previewProgress,
+    this.thumbRadius = 0,
     this.trackShape,
     this.activeTrackColor = const Color(0xFFFF4D8D),
     this.inactiveTrackColor = const Color(0x33FFFFFF),
@@ -39,6 +41,7 @@ class PlayerProgressTrack extends StatefulWidget {
   final double thickness;
   final double barHeight;
   final double? previewProgress;
+  final double thumbRadius;
   final SliderTrackShape? trackShape;
   final Color activeTrackColor;
   final Color inactiveTrackColor;
@@ -107,8 +110,9 @@ class _PlayerProgressTrackState extends State<PlayerProgressTrack> {
                 data: SliderTheme.of(context).copyWith(
                   trackHeight: widget.thickness,
                   trackShape: widget.trackShape,
-                  thumbShape: const RoundSliderThumbShape(
-                    enabledThumbRadius: 0,
+                  thumbColor: widget.activeTrackColor,
+                  thumbShape: RoundSliderThumbShape(
+                    enabledThumbRadius: widget.thumbRadius,
                   ),
                   overlayShape: const RoundSliderOverlayShape(
                     overlayRadius: 12,
@@ -312,6 +316,20 @@ class _PreviewViewportHostState extends State<PreviewViewportHost> {
     final BorderRadius borderRadius = widget.isFullscreen
         ? BorderRadius.zero
         : const BorderRadius.all(Radius.circular(14));
+    final bool isWindows =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+    // Native Windows video is above Flutter's scene. Keep controls outside its
+    // HWND bounds, including while fullscreen controls are temporarily hidden.
+    final EdgeInsets videoInsets = isWindows
+        ? EdgeInsets.only(
+            top: widget.isFullscreen
+                ? 64 + MediaQuery.paddingOf(context).top
+                : 0,
+            bottom: widget.isFullscreen
+                ? 84 + MediaQuery.paddingOf(context).bottom
+                : _nonFullscreenProgressControlHeight,
+          )
+        : EdgeInsets.zero;
 
     return Positioned(
       left: widget.rect.left,
@@ -323,7 +341,13 @@ class _PreviewViewportHostState extends State<PreviewViewportHost> {
         child: Stack(
           fit: StackFit.expand,
           children: <Widget>[
-            widget.previewSurface,
+            ColoredBox(
+              color: Colors.black,
+              child: Padding(
+                padding: videoInsets,
+                child: widget.previewSurface,
+              ),
+            ),
             if (!widget.isFullscreen) ...<Widget>[
               Positioned.fill(
                 child: Material(
@@ -347,11 +371,18 @@ class _PreviewViewportHostState extends State<PreviewViewportHost> {
                 child: PlayerProgressTrack(
                   controller: widget.controller,
                   previewProgress: _previewProgress,
-                  thickness: 2,
+                  thickness: isWindows ? 4 : 2,
+                  thumbRadius: isWindows ? 5 : 0,
                   barHeight: _nonFullscreenProgressControlHeight,
-                  trackShape: const _BottomAlignedSliderTrackShape(),
-                  activeTrackColor: const Color(0x73FF9DBD),
-                  inactiveTrackColor: Colors.transparent,
+                  trackShape: isWindows
+                      ? const RoundedRectSliderTrackShape()
+                      : const _BottomAlignedSliderTrackShape(),
+                  activeTrackColor: isWindows
+                      ? const Color(0xFFFF4D8D)
+                      : const Color(0x73FF9DBD),
+                  inactiveTrackColor: isWindows
+                      ? const Color(0xFF757575)
+                      : Colors.transparent,
                   disabledInactiveTrackColor: Colors.transparent,
                   overlayColor: const Color(0x0DFF9DBD),
                 ),
@@ -531,7 +562,8 @@ class _PreviewViewportHostState extends State<PreviewViewportHost> {
                                             controller: widget.controller,
                                             previewProgress: _previewProgress,
                                             thickness: 4,
-                                            barHeight: 18,
+                                            barHeight: isWindows ? 32 : 18,
+                                            thumbRadius: isWindows ? 5 : 0,
                                           ),
                                           Padding(
                                             padding: const EdgeInsets.only(

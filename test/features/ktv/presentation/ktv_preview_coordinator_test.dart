@@ -1,6 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:ktv2/ktv2.dart';
 import 'package:maimai_ktv/features/ktv/application/ktv_controller.dart';
 import 'package:maimai_ktv/features/ktv/application/preview_fullscreen_delegate.dart';
@@ -35,11 +36,10 @@ void main() {
     WidgetTester tester,
   ) async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, (
-          MethodCall methodCall,
-        ) async {
-          return null;
-        });
+        .setMockMethodCallHandler(
+          SystemChannels.platform,
+          (MethodCall methodCall) => SynchronousFuture<Object?>(null),
+        );
     addTearDown(() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(SystemChannels.platform, null);
@@ -71,13 +71,13 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(SystemChannels.platform, (
             MethodCall methodCall,
-          ) async {
+          ) {
             if (methodCall.method == 'SystemChrome.setPreferredOrientations') {
               final List<dynamic> arguments =
                   methodCall.arguments as List<dynamic>;
               orientationCalls.add(arguments.cast<String>());
             }
-            return null;
+            return SynchronousFuture<Object?>(null);
           });
       addTearDown(() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -87,6 +87,7 @@ void main() {
       final KtvPreviewCoordinator coordinator = KtvPreviewCoordinator(
         controller: _TestPlayerController(),
         routeResolver: () => KtvRoute.home,
+        fullscreenDelegate: FakePreviewFullscreenDelegate(),
       );
       addTearDown(() async {
         await coordinator.disposeCoordinator();
@@ -99,13 +100,10 @@ void main() {
       await coordinator.exitPreviewFullscreen();
 
       expect(orientationCalls.length, greaterThanOrEqualTo(3));
-      expect(
-        orientationCalls[orientationCalls.length - 2],
-        <String>[
-          'DeviceOrientation.portraitUp',
-          'DeviceOrientation.portraitDown',
-        ],
-      );
+      expect(orientationCalls[orientationCalls.length - 2], <String>[
+        'DeviceOrientation.portraitUp',
+        'DeviceOrientation.portraitDown',
+      ]);
       expect(orientationCalls.last, isEmpty);
     },
   );
