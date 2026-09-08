@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'package:flutter/foundation.dart';
 import 'package:ktv2/ktv2.dart';
 
+import '../../../core/async/serial_task_queue.dart';
 import '../../../core/models/artist.dart';
 import '../../../core/models/song.dart';
 import '../../media_library/data/aggregated_library_repository.dart';
@@ -101,9 +102,16 @@ class KtvController extends ChangeNotifier {
   final Map<String, CloudSongDownloadService> _songDownloadServices;
   final DownloadTaskStore _downloadTaskStore;
   final PlaybackSessionStore _playbackSessionStore;
+  late final PlayableSongResolver _downloadedFirstResolver =
+      DownloadedFirstSongResolver(
+        downloadedPathForSong: (Song song) =>
+            _downloadedSongsByKey[buildDownloadKeyForSong(song)]?.savedPath,
+        fallback: _playableSongResolver,
+      );
   late final PlaybackQueueManager _playbackQueueManager = PlaybackQueueManager(
     playerController: playerController,
-    playableSongResolver: _playableSongResolver,
+    playableSongResolver: _downloadedFirstResolver,
+    isActive: () => !_disposed,
   );
   late final LibrarySession _librarySession = LibrarySession(
     directoryRepository: _mediaLibraryRepository,
@@ -117,7 +125,93 @@ class KtvController extends ChangeNotifier {
 
   KtvState _state = const KtvState();
   bool _didInitialize = false;
+  bool _disposed = false;
+  final SerialTaskQueue _playbackOperations = SerialTaskQueue();
+  bool _isForeground = true;
+  bool _hasReadyDownload = false;
+
+  Future<void> _schedulePlayback(Future<void> Function() operation) {
+    return _playbackOperations.run(() async {
+      if (_disposed) return;
+      await operation();
+    });
+  }
+
+  void setPlaybackForeground(bool foreground) {
+    _isForeground = foreground;
+    if (foreground && _hasReadyDownload) _scheduleReadyDownload();
+  }
+
+  void _scheduleReadyDownload() {
+    unawaited(
+      _schedulePlayback(_startReadyDownload).catchError((Object error) {
+        // The completed file remains downloaded even when playback cannot start.
+        debugPrint('Failed to start downloaded queue item: $error');
+      }),
+    );
+  }
+
+  Future<void> _startReadyDownload() async {
+    if (!_isForeground || !_hasReadyDownload) return;
+    final queue = _normalizeQueuedSongs(_state.queuedSongs);
+    _setState(_state.copyWith(queuedSongs: queue));
+    _hasReadyDownload = false;
+    if (!playerController.hasMedia &&
+        queue.isNotEmpty &&
+        isSongPlayable(queue.first)) {
+      final nextQueue = await _playbackQueueManager.requestSong(
+        queue,
+        queue.first,
+        canStartPlayback: () => _isForeground && !_disposed,
+      );
+      if (_disposed) return;
+      if (!_isForeground && !playerController.hasMedia) {
+        _hasReadyDownload = true;
+      }
+      _setState(_state.copyWith(queuedSongs: nextQueue));
+      await _recordSongStartedIfPlaying(queue.first);
+    }
+    await _persistPlaybackSession();
+  }
+
+  Future<void> _recordSongStartedIfPlaying(Song song) async {
+    if (!_disposed &&
+        playerController.isPlaying &&
+        playerController.playbackError == null) {
+      await _recordSongStarted(song);
+    }
+  }
+
   Timer? _pendingSearchRefresh;
+  Timer? _downloadProgressSave;
+  Timer? _downloadProgressNotification;
+
+  void _notifyDownloadChanged() {
+    _downloadProgressNotification?.cancel();
+    _downloadProgressNotification = null;
+    if (!_disposed) notifyListeners();
+  }
+
+  void _scheduleDownloadProgressUpdate() {
+    if (_disposed) return;
+    _downloadProgressNotification ??= Timer(
+      const Duration(milliseconds: 150),
+      () {
+        _downloadProgressNotification = null;
+        if (!_disposed) notifyListeners();
+      },
+    );
+    // A bounded checkpoint interval also handles thousands of tiny increments.
+    _downloadProgressSave ??= Timer(const Duration(seconds: 2), () {
+      _downloadProgressSave = null;
+      unawaited(
+        _persistDownloadTasks().catchError((Object error) {
+          debugPrint('Failed to checkpoint download progress: $error');
+        }),
+      );
+    });
+  }
+
   final Set<String> _downloadedSongKeys = <String>{};
   final Map<String, DownloadingSongItem> _downloadTasksByKey =
       <String, DownloadingSongItem>{};
@@ -274,10 +368,13 @@ class KtvController extends ChangeNotifier {
         await _persistDownloadTasks();
       }
     }
+    if (_disposed) return;
     await restorePlaybackSessionIfNeeded(force: true);
+    if (_disposed) return;
     if (_songDownloadServices.isNotEmpty) {
       notifyListeners();
     }
+    unawaited(_librarySession.refreshConfiguredSources());
   }
 
   void setSearchQuery(String query) {
@@ -393,41 +490,65 @@ class KtvController extends ChangeNotifier {
     return SongSelectionAction.resumeDownload;
   }
 
-  Future<void> requestSong(Song song) async {
+  Future<void> requestSong(Song song) =>
+      _schedulePlayback(() => _requestSong(song));
+
+  Future<void> enqueuePendingSong(Song song) =>
+      _schedulePlayback(() => _enqueuePendingSong(song));
+
+  Future<void> skipCurrentSong() => _schedulePlayback(_skipCurrentSong);
+
+  Future<void> clearQueueAndPlayback() =>
+      _schedulePlayback(_clearQueueAndPlayback);
+
+  Future<void> persistPlaybackSession({List<Song>? queuedSongs}) =>
+      _schedulePlayback(
+        () => _persistPlaybackSession(queuedSongs: queuedSongs),
+      );
+
+  Future<void> restorePlaybackSessionIfNeeded({bool force = false}) =>
+      _schedulePlayback(() => _restorePlaybackSessionIfNeeded(force: force));
+
+  Future<void> _requestSong(Song song) async {
     if (!isSongPlayable(song)) {
-      await enqueuePendingSong(song);
+      await _enqueuePendingSong(song);
       return;
     }
     final bool startsPlaybackImmediately =
         !(_state.queuedSongs.isNotEmpty && playerController.hasMedia);
     await _recordSongRequested(song);
+    if (_disposed) return;
     final List<Song> normalizedQueue = _normalizeQueuedSongs(
       _state.queuedSongs,
     );
     final List<Song> nextQueue = startsPlaybackImmediately
         ? await _playbackQueueManager.requestSong(normalizedQueue, song)
         : _insertPlayableSong(normalizedQueue, song);
-    if (startsPlaybackImmediately) {
-      await _recordSongStarted(song);
-    }
+    if (_disposed) return;
     _setState(_state.copyWith(queuedSongs: nextQueue));
-    await persistPlaybackSession();
+    if (startsPlaybackImmediately) {
+      await _recordSongStartedIfPlaying(song);
+    }
+    await _persistPlaybackSession();
     await _reloadSongProfileDrivenPageIfNeeded();
   }
 
-  Future<void> enqueuePendingSong(Song song) async {
+  Future<void> _enqueuePendingSong(Song song) async {
     final List<Song> nextQueue = _normalizeQueuedSongs(_state.queuedSongs);
     if (nextQueue.contains(song)) {
       return;
     }
     await _recordSongRequested(song);
+    if (_disposed) return;
     nextQueue.add(song);
     _setState(_state.copyWith(queuedSongs: nextQueue));
-    await persistPlaybackSession();
+    await _persistPlaybackSession();
     await _reloadSongProfileDrivenPageIfNeeded();
   }
 
   Future<CloudSongDownloadResult> downloadSongToLocal(Song song) async {
+    if (_disposed) throw StateError('下载控制器已关闭');
+    if (!supportsDownload(song)) throw StateError('下载服务未启用');
     final String downloadKey = _buildDownloadKey(
       sourceId: song.sourceId,
       sourceSongId: song.sourceSongId,
@@ -457,8 +578,6 @@ class KtvController extends ChangeNotifier {
       preferredDirectory: preferredDirectory,
     );
     _downloadTasksByKey[downloadKey] = task;
-    await _persistDownloadTasks();
-    notifyListeners();
     return _runDownload(task: task, song: song);
   }
 
@@ -467,6 +586,11 @@ class KtvController extends ChangeNotifier {
     required String sourceSongId,
     Song? song,
   }) async {
+    if (_disposed) throw StateError('下载控制器已关闭');
+    if (song != null &&
+        (song.sourceId != sourceId || song.sourceSongId != sourceSongId)) {
+      throw ArgumentError('恢复歌曲与下载任务不匹配');
+    }
     final String downloadKey = _buildDownloadKey(
       sourceId: sourceId,
       sourceSongId: sourceSongId,
@@ -486,8 +610,6 @@ class KtvController extends ChangeNotifier {
       clearErrorMessage: true,
     );
     _downloadTasksByKey[downloadKey] = nextTask;
-    await _persistDownloadTasks();
-    notifyListeners();
     return _runDownload(task: nextTask, song: song ?? existingTask.toSong());
   }
 
@@ -508,6 +630,9 @@ class KtvController extends ChangeNotifier {
         CloudDownloadCancellationToken();
     _downloadCancellationTokens[downloadKey] = cancellationToken;
     try {
+      await _persistDownloadTasks();
+      _notifyDownloadChanged();
+      cancellationToken.throwIfCancelled();
       final String? preferredDirectory =
           task.preferredDirectory ?? _state.scanDirectoryPath;
       final CloudSongDownloadResult result = await downloader.downloadSong(
@@ -516,7 +641,7 @@ class KtvController extends ChangeNotifier {
         cancellationToken: cancellationToken,
         onProgress: (CloudDownloadProgress progress) {
           final DownloadingSongItem? current = _downloadTasksByKey[downloadKey];
-          if (current == null) {
+          if (_disposed || current == null) {
             return;
           }
           final DownloadingSongItem nextTask = current.copyWith(
@@ -527,10 +652,7 @@ class KtvController extends ChangeNotifier {
             clearErrorMessage: true,
           );
           _downloadTasksByKey[downloadKey] = nextTask;
-          if (_shouldPersistProgressUpdate(previous: current, next: nextTask)) {
-            unawaited(_persistDownloadTasks());
-          }
-          notifyListeners();
+          _scheduleDownloadProgressUpdate();
         },
       );
       if (result.usedPreferredDirectory &&
@@ -551,7 +673,15 @@ class KtvController extends ChangeNotifier {
       );
       _downloadTasksByKey.remove(downloadKey);
       await _persistDownloadTasks();
-      notifyListeners();
+      if (!_disposed) {
+        _notifyDownloadChanged();
+        if (_state.queuedSongs.any(
+          (item) => buildDownloadKeyForSong(item) == downloadKey,
+        )) {
+          _hasReadyDownload = true;
+          _scheduleReadyDownload();
+        }
+      }
       return result;
     } on CloudDownloadPausedException {
       final DownloadingSongItem? current = _downloadTasksByKey[downloadKey];
@@ -564,12 +694,12 @@ class KtvController extends ChangeNotifier {
         );
         await _persistDownloadTasks();
       }
-      notifyListeners();
+      _notifyDownloadChanged();
       rethrow;
     } on CloudDownloadCancelledException {
       _downloadTasksByKey.remove(downloadKey);
       await _persistDownloadTasks();
-      notifyListeners();
+      _notifyDownloadChanged();
       rethrow;
     } catch (error) {
       final DownloadingSongItem? current = _downloadTasksByKey[downloadKey];
@@ -582,7 +712,7 @@ class KtvController extends ChangeNotifier {
         );
         await _persistDownloadTasks();
       }
-      notifyListeners();
+      _notifyDownloadChanged();
       rethrow;
     } finally {
       _downloadCancellationTokens.remove(downloadKey);
@@ -624,58 +754,71 @@ class KtvController extends ChangeNotifier {
         );
       }
       unawaited(_persistDownloadTasks());
-      notifyListeners();
+      _notifyDownloadChanged();
     }
   }
 
   Future<void> deleteDownloadedSong({
     required String sourceId,
     required String sourceSongId,
-  }) async {
+  }) => _schedulePlayback(() async {
+    final String downloadKey = _buildDownloadKey(
+      sourceId: sourceId,
+      sourceSongId: sourceSongId,
+    );
+    if (playerController.hasMedia &&
+        ((_state.queuedSongs.isNotEmpty &&
+                buildDownloadKeyForSong(_state.queuedSongs.first) ==
+                    downloadKey) ||
+            _downloadedSongsByKey[downloadKey]?.savedPath ==
+                playerController.currentMediaPath)) {
+      throw StateError('歌曲正在播放或暂停中，请切歌或停止播放后再删除下载');
+    }
     final CloudSongDownloadService? downloader =
         _songDownloadServices[sourceId];
     if (downloader == null) {
       throw StateError('$sourceId 下载服务未启用');
     }
     await downloader.deleteDownloadedSong(sourceSongId: sourceSongId);
-    final String downloadKey = _buildDownloadKey(
-      sourceId: sourceId,
-      sourceSongId: sourceSongId,
-    );
     _downloadedSongKeys.remove(downloadKey);
     _downloadedSongsByKey.remove(downloadKey);
-    notifyListeners();
-  }
+    if (!_disposed) notifyListeners();
+  });
 
-  void prioritizeQueuedSong(Song song) {
+  Future<void> prioritizeQueuedSong(Song song) => _schedulePlayback(() async {
     final List<Song> nextQueue = _normalizeQueuedSongs(
       _playbackQueueManager.prioritizeQueuedSong(_state.queuedSongs, song),
     );
     _setState(_state.copyWith(queuedSongs: nextQueue));
-    unawaited(persistPlaybackSession());
-  }
+    await _persistPlaybackSession();
+  });
 
-  void removeQueuedSong(Song song) {
+  Future<void> removeQueuedSong(Song song) => _schedulePlayback(() async {
     final List<Song> nextQueue = _normalizeQueuedSongs(
       _playbackQueueManager.removeQueuedSong(_state.queuedSongs, song),
     );
     _setState(_state.copyWith(queuedSongs: nextQueue));
-    unawaited(persistPlaybackSession());
-  }
+    await _persistPlaybackSession();
+  });
 
-  void togglePlayback() {
-    _playbackQueueManager.togglePlayback();
-  }
+  Future<void> togglePlayback() => _schedulePlayback(() async {
+    if (playerController.hasMedia) await playerController.togglePlayback();
+  });
 
-  void toggleAudioMode() {
-    _playbackQueueManager.toggleAudioMode();
-  }
+  Future<void> toggleAudioMode() => _schedulePlayback(() async {
+    if (playerController.hasMedia) {
+      await playerController.toggleAudioOutputMode();
+    }
+  });
 
-  void restartPlayback() {
-    _playbackQueueManager.restartPlayback();
-  }
+  Future<void> restartPlayback() => _schedulePlayback(() async {
+    if (!playerController.hasMedia) return;
+    await playerController.seekToProgress(0);
+    if (!playerController.isPlaying) await playerController.togglePlayback();
+  });
 
-  Future<void> skipCurrentSong() async {
+  Future<void> _skipCurrentSong() async {
+    final hadMedia = playerController.hasMedia;
     final List<Song> normalizedQueue = _normalizeQueuedSongs(
       _state.queuedSongs,
     );
@@ -683,14 +826,16 @@ class KtvController extends ChangeNotifier {
       normalizedQueue,
       canPlaySong: isSongPlayable,
     );
-    if (_sameQueue(nextQueue, normalizedQueue)) {
+    if (_disposed) return;
+    if (_sameQueue(nextQueue, normalizedQueue) &&
+        (hadMedia || !playerController.hasMedia)) {
       return;
     }
     if (nextQueue.isNotEmpty) {
-      await _recordSongStarted(nextQueue.first);
+      await _recordSongStartedIfPlaying(nextQueue.first);
     }
     _setState(_state.copyWith(queuedSongs: nextQueue));
-    await persistPlaybackSession();
+    await _persistPlaybackSession();
     await _reloadSongProfileDrivenPageIfNeeded();
   }
 
@@ -716,27 +861,24 @@ class KtvController extends ChangeNotifier {
     }
   }
 
-  Future<void> stopPlayback() {
-    return _playbackQueueManager.stopPlayback();
-  }
+  Future<void> stopPlayback() =>
+      _schedulePlayback(_playbackQueueManager.stopPlayback);
 
   Future<void> preparePlaybackForBackground({
     required bool shouldStopPlayback,
-  }) async {
-    await persistPlaybackSession();
-    if (!shouldStopPlayback) {
-      return;
-    }
-    await stopPlayback();
-  }
+  }) => _schedulePlayback(() async {
+    await _persistPlaybackSession();
+    if (shouldStopPlayback) await _playbackQueueManager.stopPlayback();
+  });
 
-  Future<void> clearQueueAndPlayback() async {
+  Future<void> _clearQueueAndPlayback() async {
+    _hasReadyDownload = false;
     _setState(_state.copyWith(queuedSongs: const <Song>[]));
     await _playbackSessionStore.clearSession();
     await playerController.clearMedia();
   }
 
-  Future<void> persistPlaybackSession({List<Song>? queuedSongs}) async {
+  Future<void> _persistPlaybackSession({List<Song>? queuedSongs}) async {
     final List<Song> normalizedQueue = _normalizeQueuedSongs(
       queuedSongs ?? _state.queuedSongs,
     );
@@ -756,12 +898,13 @@ class KtvController extends ChangeNotifier {
     );
   }
 
-  Future<void> restorePlaybackSessionIfNeeded({bool force = false}) async {
+  Future<void> _restorePlaybackSessionIfNeeded({bool force = false}) async {
     final PersistedPlaybackSession? session = await _playbackSessionStore
         .loadSession();
     if (session == null) {
       return;
     }
+    if (_disposed) return;
     final List<Song> restoredQueue = _normalizeQueuedSongs(session.queuedSongs);
     if (restoredQueue.isEmpty) {
       await _playbackSessionStore.clearSession();
@@ -780,12 +923,13 @@ class KtvController extends ChangeNotifier {
     }
 
     try {
-      final PlayableMediaResolution media = await _playableSongResolver.resolve(
-        currentSong,
-      );
+      final PlayableMediaResolution media = await _downloadedFirstResolver
+          .resolve(currentSong);
+      if (_disposed) return;
       await playerController.openMedia(
         MediaSource(path: media.localPath, displayName: media.displayName),
       );
+      if (_disposed) return;
       if (playerController.resumedExistingSessionOnLastOpen) {
         return;
       }
@@ -818,7 +962,7 @@ class KtvController extends ChangeNotifier {
   }
 
   void _setState(KtvState nextState) {
-    if (identical(_state, nextState)) {
+    if (_disposed || identical(_state, nextState)) {
       return;
     }
     _state = nextState;
@@ -926,17 +1070,9 @@ class KtvController extends ChangeNotifier {
     return '$sourceId::${sourceSongId.trim()}';
   }
 
-  bool _shouldPersistProgressUpdate({
-    required DownloadingSongItem previous,
-    required DownloadingSongItem next,
-  }) {
-    if (previous.phaseLabel != next.phaseLabel) {
-      return true;
-    }
-    return (next.progress - previous.progress).abs() >= 0.05;
-  }
-
   Future<void> _persistDownloadTasks() {
+    _downloadProgressSave?.cancel();
+    _downloadProgressSave = null;
     return _downloadTaskStore.saveTasks(
       _downloadTasksByKey.values.toList(growable: false),
     );
@@ -951,7 +1087,18 @@ class KtvController extends ChangeNotifier {
     if (!isPlaybackCompleted || _isHandlingPlaybackCompletion) {
       return;
     }
-    unawaited(_handlePlaybackCompleted());
+    final completedPath = playerController.currentMediaPath;
+    unawaited(
+      _schedulePlayback(() async {
+        if (playerController.currentMediaPath != completedPath ||
+            !playerController.isPlaybackCompleted) {
+          return;
+        }
+        await _handlePlaybackCompleted();
+      }).catchError((Object error) {
+        debugPrint('Failed to advance completed playback: $error');
+      }),
+    );
   }
 
   Future<void> _handlePlaybackCompleted() async {
@@ -961,10 +1108,14 @@ class KtvController extends ChangeNotifier {
     _isHandlingPlaybackCompletion = true;
     try {
       if (hasNextPlayableQueuedSong) {
-        await skipCurrentSong();
+        await _skipCurrentSong();
         return;
       }
-      await clearQueueAndPlayback();
+      // Only the completed item leaves the queue. Pending downloads survive.
+      final List<Song> pendingSongs = _state.queuedSongs.skip(1).toList();
+      _setState(_state.copyWith(queuedSongs: pendingSongs));
+      await playerController.clearMedia();
+      await _persistPlaybackSession();
     } finally {
       _isHandlingPlaybackCompletion = false;
     }
@@ -972,6 +1123,13 @@ class KtvController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _downloadProgressSave?.cancel();
+    _downloadProgressNotification?.cancel();
+    for (final token in _downloadCancellationTokens.values) {
+      token.pause();
+    }
+    _librarySession.dispose();
     _pendingSearchRefresh?.cancel();
     unawaited(_songProfileRepository.close());
     playerController.removeListener(_handlePlayerControllerChanged);

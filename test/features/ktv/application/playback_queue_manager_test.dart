@@ -7,6 +7,23 @@ import 'package:maimai_ktv/features/ktv/application/playback_queue_manager.dart'
 import '../../../test_support/ktv_test_doubles.dart';
 
 void main() {
+  test('idle queue can start and remove its first item', () async {
+    final player = FakePlayerController();
+    addTearDown(player.dispose);
+    final manager = PlaybackQueueManager(playerController: player);
+    final song = buildLocalSong(
+      title: '待唱',
+      artist: '歌手',
+      mediaPath: '/song.mp4',
+    );
+    expect(manager.removeQueuedSong([song], song), isEmpty);
+    expect(await manager.skipCurrentSong([song], canPlaySong: (_) => true), [
+      song,
+    ]);
+    expect(player.currentMediaPath, '/song.mp4');
+    expect(manager.removeQueuedSong([song], song), [song]);
+  });
+
   test('requestSong starts playback when there is no current media', () async {
     final FakePlayerController playerController = FakePlayerController();
     final Song song = buildLocalSong(

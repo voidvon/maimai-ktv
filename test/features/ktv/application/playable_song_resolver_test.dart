@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maimai_ktv/core/models/song.dart';
 import 'package:maimai_ktv/features/ktv/application/playable_song_resolver.dart';
@@ -6,6 +8,36 @@ import 'package:maimai_ktv/features/media_library/data/cloud/cloud_playback_cach
 import '../../../test_support/ktv_test_doubles.dart';
 
 void main() {
+  test(
+    'durable download plays offline and missing download falls back',
+    () async {
+      final Directory directory = await Directory.systemTemp.createTemp(
+        'ktv-resolver-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final File file = await File(
+        '${directory.path}/song.mp4',
+      ).writeAsString('media');
+      final Song song = buildRemoteSong(
+        title: '离线歌曲',
+        artist: '歌手',
+        sourceId: 'webdav',
+        sourceSongId: '/song.mp4',
+      );
+      final _TrackingResolver fallback = _TrackingResolver();
+      final resolver = DownloadedFirstSongResolver(
+        downloadedPathForSong: (_) => file.path,
+        fallback: fallback,
+      );
+
+      expect((await resolver.resolve(song)).localPath, file.path);
+      expect(fallback.calls, 0);
+      await file.delete();
+      expect((await resolver.resolve(song)).localPath, '/fallback.mp4');
+      expect(fallback.calls, 1);
+    },
+  );
+
   test('resolves local songs directly from their media path', () async {
     final Song song = buildLocalSong(
       title: '晴天',
@@ -61,4 +93,18 @@ class _FakeCloudPlaybackCache implements CloudPlaybackCache {
 
   @override
   Future<void> clearExpiredCache() async {}
+}
+
+class _TrackingResolver implements PlayableSongResolver {
+  int calls = 0;
+
+  @override
+  Future<PlayableMediaResolution> resolve(Song song) async {
+    calls += 1;
+    return PlayableMediaResolution(
+      song: song,
+      localPath: '/fallback.mp4',
+      displayName: song.title,
+    );
+  }
 }

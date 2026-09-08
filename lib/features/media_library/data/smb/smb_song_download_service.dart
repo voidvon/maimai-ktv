@@ -16,8 +16,6 @@ class SmbSongDownloadService extends CloudSongDownloadService {
          downloadIndexFileProvider:
              downloadIndexFileProvider ??
              (() => resolveSmbStoreFile('downloaded_songs.json')),
-         jsonMapReader: readSmbJsonMap,
-         jsonMapWriter: writeSmbJsonMap,
          defaultFileStem: 'smb_song',
        );
 }

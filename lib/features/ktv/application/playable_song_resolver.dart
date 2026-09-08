@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import '../../../core/models/song.dart';
 import '../../media_library/data/baidu_pan/baidu_pan_playback_cache.dart';
 import '../../media_library/data/cloud/cloud_playback_cache.dart';
@@ -72,5 +74,30 @@ class DefaultPlayableSongResolver implements PlayableSongResolver {
       localPath: localPath,
       displayName: song.title,
     );
+  }
+}
+
+/// Resolves durable downloads before consulting a potentially remote source.
+class DownloadedFirstSongResolver implements PlayableSongResolver {
+  const DownloadedFirstSongResolver({
+    required this.downloadedPathForSong,
+    required this.fallback,
+  });
+
+  final String? Function(Song song) downloadedPathForSong;
+  final PlayableSongResolver fallback;
+
+  @override
+  Future<PlayableMediaResolution> resolve(Song song) async {
+    final String? downloadedPath = downloadedPathForSong(song);
+    if (downloadedPath != null && await File(downloadedPath).exists()) {
+      return PlayableMediaResolution(
+        song: song,
+        localPath: downloadedPath,
+        displayName: song.title,
+        cacheHit: true,
+      );
+    }
+    return fallback.resolve(song);
   }
 }

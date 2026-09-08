@@ -1,4 +1,10 @@
 import 'dart:io';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+import '../../../../core/async/serial_task_queue.dart';
+import '../../../../core/persistence/atomic_json_store.dart';
 
 import 'package:path/path.dart' as path;
 
@@ -72,6 +78,38 @@ class CloudSongDownloadService {
   final CloudJsonMapWriter? _jsonMapWriter;
   final String defaultFileStem;
 
+  // Lock the entire read/modify/write transaction, including pruning and deletion.
+  static final Map<String, SerialTaskQueue> _indexQueues = {};
+  static final SerialTaskQueue _fileCommits = SerialTaskQueue();
+  static final Set<String> _activeCopies = {};
+
+  File _partialFile(Directory directory, Song song) {
+    final identity = sha256.convert(
+      utf8.encode(jsonEncode([song.sourceId, song.sourceSongId.trim()])),
+    );
+    return File(path.join(directory.path, '.ktv_downloads', '$identity.part'));
+  }
+
+  static final Map<String, int> _indexUsers = {};
+
+  Future<T> _withIndex<T>(Future<T> Function(File file) action) async {
+    final file = await _downloadIndexFileProvider();
+    final key = file.absolute.path;
+    final queue = _indexQueues.putIfAbsent(key, SerialTaskQueue.new);
+    _indexUsers[key] = (_indexUsers[key] ?? 0) + 1;
+    try {
+      return await queue.run(() => action(file));
+    } finally {
+      final remaining = _indexUsers[key]! - 1;
+      if (remaining == 0) {
+        _indexUsers.remove(key);
+        _indexQueues.remove(key);
+      } else {
+        _indexUsers[key] = remaining;
+      }
+    }
+  }
+
   Future<Set<String>> loadDownloadedSourceSongIds() async {
     final List<CloudDownloadedSongRecord> records = await loadDownloadedSongs();
     return records
@@ -79,8 +117,15 @@ class CloudSongDownloadService {
         .toSet();
   }
 
-  Future<List<CloudDownloadedSongRecord>> loadDownloadedSongs() async {
-    final Map<String, _DownloadIndexEntry> entries = await _loadDownloadIndex();
+  Future<List<CloudDownloadedSongRecord>> loadDownloadedSongs() =>
+      _withIndex(_loadDownloadedSongs);
+
+  Future<List<CloudDownloadedSongRecord>> _loadDownloadedSongs(
+    File file,
+  ) async {
+    final Map<String, _DownloadIndexEntry> entries = await _loadDownloadIndex(
+      file,
+    );
     final List<CloudDownloadedSongRecord> records =
         <CloudDownloadedSongRecord>[];
     bool changed = false;
@@ -104,7 +149,7 @@ class CloudSongDownloadService {
     }
 
     if (changed) {
-      await _saveDownloadIndex(<String, _DownloadIndexEntry>{
+      await _saveDownloadIndex(file, <String, _DownloadIndexEntry>{
         for (final CloudDownloadedSongRecord record in records)
           record.sourceSongId: _DownloadIndexEntry(
             sourceSongId: record.sourceSongId,
@@ -166,36 +211,57 @@ class CloudSongDownloadService {
           song: song,
           sourceFile: sourceFile,
         );
-    await _copyFileWithProgress(
-      sourceFile: sourceFile,
-      destinationFile: destination.tempFile,
-      onProgress: (double progress) {
-        onProgress?.call(
-          CloudDownloadProgress(
-            phaseLabel: '保存到本地',
-            value: 0.8 + progress.clamp(0, 1) * 0.2,
-          ),
-        );
-      },
-      cancellationToken: cancellationToken,
-    );
-    if (await destination.finalFile.exists()) {
-      await destination.finalFile.delete();
+    final partialKey = destination.tempFile.absolute.path;
+    if (!_activeCopies.add(partialKey)) {
+      throw StateError('这首歌曲正在保存到本地');
     }
-    await destination.tempFile.rename(destination.finalFile.path);
-    await _recordDownloadedSong(
-      _DownloadIndexEntry(
-        sourceSongId: song.sourceSongId,
-        title: song.title,
-        artist: song.artist,
-        savedPath: destination.finalFile.path,
-        savedAtMillis: DateTime.now().millisecondsSinceEpoch,
-      ),
-    );
+    late final File savedFile;
+    try {
+      await _copyFileWithProgress(
+        sourceFile: sourceFile,
+        destinationFile: destination.tempFile,
+        onProgress: (double progress) {
+          onProgress?.call(
+            CloudDownloadProgress(
+              phaseLabel: '保存到本地',
+              value: 0.8 + progress.clamp(0, 1) * 0.2,
+            ),
+          );
+        },
+        cancellationToken: cancellationToken,
+      );
+      savedFile = await _fileCommits.run(() async {
+        cancellationToken?.throwIfCancelled();
+        // Resolve the visible name at commit time so simultaneous downloads
+        // cannot reserve the same destination while their copies are running.
+        final resolved = await _resolveDestinationFiles(
+          directory: target.directory,
+          song: song,
+          sourceFile: sourceFile,
+        );
+        return destination.tempFile.rename(resolved.finalFile.path);
+      });
+      await _recordDownloadedSong(
+        _DownloadIndexEntry(
+          sourceSongId: song.sourceSongId,
+          title: song.title,
+          artist: song.artist,
+          savedPath: savedFile.path,
+          savedAtMillis: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+    } on CloudDownloadCancelledException {
+      if (await destination.tempFile.exists()) {
+        await destination.tempFile.delete();
+      }
+      rethrow;
+    } finally {
+      _activeCopies.remove(partialKey);
+    }
     onProgress?.call(const CloudDownloadProgress(phaseLabel: '下载完成', value: 1));
 
     return CloudSongDownloadResult(
-      savedPath: destination.finalFile.path,
+      savedPath: savedFile.path,
       usedPreferredDirectory: target.usedPreferredDirectory,
     );
   }
@@ -225,8 +291,13 @@ class CloudSongDownloadService {
     );
   }
 
-  Future<void> deleteDownloadedSong({required String sourceSongId}) async {
-    final Map<String, _DownloadIndexEntry> index = await _loadDownloadIndex();
+  Future<void> deleteDownloadedSong({required String sourceSongId}) =>
+      _withIndex((file) => _deleteDownloadedSong(file, sourceSongId));
+
+  Future<void> _deleteDownloadedSong(File file, String sourceSongId) async {
+    final Map<String, _DownloadIndexEntry> index = await _loadDownloadIndex(
+      file,
+    );
     final _DownloadIndexEntry? entry = index[sourceSongId];
     if (entry == null) {
       return;
@@ -239,7 +310,7 @@ class CloudSongDownloadService {
       }
     }
     index.remove(sourceSongId);
-    await _saveDownloadIndex(index);
+    await _saveDownloadIndex(file, index);
   }
 
   Future<void> deletePartialDownload({
@@ -249,29 +320,13 @@ class CloudSongDownloadService {
     final _ResolvedTargetDirectory target = await _resolveTargetDirectory(
       preferredDirectory,
     );
-    final String fileStem = _sanitizeFileName(
-      '${song.artist} - ${song.title}'.trim(),
-    );
-    if (!await target.directory.exists()) {
-      return;
+    final partial = _partialFile(target.directory, song);
+    if (_activeCopies.contains(partial.absolute.path)) {
+      throw StateError('请先停止正在保存的下载任务');
     }
-    await for (final FileSystemEntity entity in target.directory.list()) {
-      if (entity is! File) {
-        continue;
-      }
-      final String name = path.basename(entity.path);
-      if (!name.endsWith('.download')) {
-        continue;
-      }
-      final String normalizedName = name.substring(
-        0,
-        name.length - '.download'.length,
-      );
-      if (normalizedName == fileStem ||
-          normalizedName.startsWith('$fileStem (')) {
-        await entity.delete();
-      }
-    }
+    if (await partial.exists()) await partial.delete();
+    // Legacy title-based partials have no reliable owner. Leave them intact
+    // rather than deleting or resuming another version of the same song.
   }
 
   Future<_ResolvedDestinationFiles> _resolveDestinationFiles({
@@ -293,8 +348,8 @@ class CloudSongDownloadService {
         suffix == 0 ? '$fileStem$extension' : '$fileStem ($suffix)$extension',
       );
       final File finalFile = File(candidatePath);
-      final File tempFile = File('${finalFile.path}.download');
-      if (await tempFile.exists() || !await finalFile.exists()) {
+      final File tempFile = _partialFile(directory, song);
+      if (!await finalFile.exists()) {
         return _ResolvedDestinationFiles(
           finalFile: finalFile,
           tempFile: tempFile,
@@ -321,30 +376,42 @@ class CloudSongDownloadService {
       }
     }
     final Stream<List<int>> stream = sourceFile.openRead(writtenBytes);
-    final IOSink sink = destinationFile.openWrite(
+    final RandomAccessFile writer = await destinationFile.open(
       mode: FileMode.writeOnlyAppend,
     );
+    bool discardPartial = false;
     try {
+      cancellationToken?.throwIfCancelled();
       if (totalBytes > 0) {
         onProgress?.call(writtenBytes / totalBytes);
       }
       await for (final List<int> chunk in stream) {
         cancellationToken?.throwIfCancelled();
-        sink.add(chunk);
+        // Await disk writes so slow storage cannot buffer the whole song.
+        await writer.writeFrom(chunk);
         writtenBytes += chunk.length;
         if (totalBytes > 0) {
           onProgress?.call(writtenBytes / totalBytes);
         }
       }
-    } on CloudDownloadCancelledException {
-      if (await destinationFile.exists()) {
-        await destinationFile.delete();
+      cancellationToken?.throwIfCancelled();
+      if (writtenBytes != totalBytes) {
+        discardPartial = true;
+        throw FileSystemException('下载期间源文件大小发生变化，请重试', sourceFile.path);
       }
-      rethrow;
-    } on CloudDownloadPausedException {
+      await writer.flush();
+    } on CloudDownloadCancelledException {
+      discardPartial = true;
       rethrow;
     } finally {
-      await sink.close();
+      // Close the writer before deletion, including on Windows.
+      try {
+        await writer.close();
+      } finally {
+        if (discardPartial && await destinationFile.exists()) {
+          await destinationFile.delete();
+        }
+      }
     }
   }
 
@@ -354,16 +421,18 @@ class CloudSongDownloadService {
     return trimmed.isEmpty ? defaultFileStem : trimmed;
   }
 
-  Future<void> _recordDownloadedSong(_DownloadIndexEntry entry) async {
-    final Map<String, _DownloadIndexEntry> index = await _loadDownloadIndex();
-    index[entry.sourceSongId] = entry;
-    await _saveDownloadIndex(index);
-  }
+  Future<void> _recordDownloadedSong(_DownloadIndexEntry entry) =>
+      _withIndex((file) async {
+        final Map<String, _DownloadIndexEntry> index = await _loadDownloadIndex(
+          file,
+        );
+        index[entry.sourceSongId] = entry;
+        await _saveDownloadIndex(file, index);
+      });
 
-  Future<Map<String, _DownloadIndexEntry>> _loadDownloadIndex() async {
-    final File file = await _downloadIndexFileProvider();
+  Future<Map<String, _DownloadIndexEntry>> _loadDownloadIndex(File file) async {
     final Map<String, Object?>? json = _jsonMapReader == null
-        ? null
+        ? await AtomicJsonStore(() async => file).read()
         : await _jsonMapReader(file);
     if (json == null) {
       return <String, _DownloadIndexEntry>{};
@@ -423,13 +492,10 @@ class CloudSongDownloadService {
   }
 
   Future<void> _saveDownloadIndex(
+    File file,
     Map<String, _DownloadIndexEntry> index,
   ) async {
-    final File file = await _downloadIndexFileProvider();
-    if (_jsonMapWriter == null) {
-      throw StateError('未配置下载索引写入能力');
-    }
-    await _jsonMapWriter(file, <String, Object?>{
+    final data = <String, Object?>{
       'version': 2,
       'songs': <String, Object?>{
         for (final MapEntry<String, _DownloadIndexEntry> entry in index.entries)
@@ -440,7 +506,13 @@ class CloudSongDownloadService {
             'savedAtMillis': entry.value.savedAtMillis,
           },
       },
-    });
+    };
+    final writer = _jsonMapWriter;
+    if (writer != null) {
+      await writer(file, data);
+    } else {
+      await AtomicJsonStore(() async => file).write(data);
+    }
   }
 }
 

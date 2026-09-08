@@ -1,8 +1,12 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktv2/ktv2.dart';
 import 'package:maimai_ktv/core/models/song.dart';
 import 'package:maimai_ktv/features/ktv/application/download_manager_models.dart';
 import 'package:maimai_ktv/features/ktv/application/ktv_controller.dart';
+import 'package:maimai_ktv/features/ktv/application/playable_song_resolver.dart';
 import 'package:maimai_ktv/features/ktv/application/playback_session_store.dart';
 import 'package:maimai_ktv/features/media_library/data/cloud/cloud_song_download_service.dart';
 import 'package:maimai_ktv/features/song_profile/data/song_profile_repository.dart';
@@ -17,6 +21,233 @@ void main() {
   }
 
   group('KtvController', () {
+    test(
+      'completed song preserves pending downloads across session restoration',
+      () async {
+        final Song current = buildLocalSong(
+          title: '当前',
+          artist: '歌手',
+          mediaPath: '/current.mp4',
+        );
+        final Song pending = buildRemoteSong(
+          title: '等待',
+          artist: '歌手',
+          sourceId: 'webdav',
+          sourceSongId: '/pending.mp4',
+        );
+        final player = _ClearingPlayerController();
+        final store = MemoryPlaybackSessionStore(
+          initialSession: PersistedPlaybackSession(
+            queuedSongs: [current, pending],
+            playbackProgress: 0,
+            wasPlaying: true,
+            audioOutputMode: AudioOutputMode.original,
+          ),
+        );
+        final controller = KtvController(
+          mediaLibraryRepository: createTestMediaLibraryRepository(),
+          aggregatedLibraryRepository: FakeAggregatedLibraryRepository(),
+          songProfileRepository: _FakeSongProfileRepository(),
+          playerController: player,
+          songDownloadServices: {
+            'webdav': FakeCloudSongDownloadService(sourceId: 'webdav'),
+          },
+          downloadTaskStore: MemoryDownloadTaskStore(),
+          playbackSessionStore: store,
+        );
+        addTearDown(controller.dispose);
+        await controller.initialize();
+        player.setState(
+          const PlayerState(
+            currentMediaPath: '/current.mp4',
+            isPlaybackCompleted: true,
+          ),
+        );
+        await pumpEventQueue();
+        expect(controller.queuedSongs, [pending]);
+        expect(player.hasMedia, isFalse);
+        expect((await store.loadSession())!.queuedSongs, [pending]);
+        await controller.restorePlaybackSessionIfNeeded(force: true);
+        expect(controller.queuedSongs, [pending]);
+        expect(player.hasMedia, isFalse);
+        controller.removeQueuedSong(pending);
+        await pumpEventQueue();
+        expect(controller.queuedSongs, isEmpty);
+      },
+    );
+
+    test(
+      'downloaded path is used both for restoration and a new request',
+      () async {
+        final directory = await Directory.systemTemp.createTemp('ktv-offline-');
+        addTearDown(() => directory.delete(recursive: true));
+        final file = await File(
+          '${directory.path}/song.mp4',
+        ).writeAsString('media');
+        final song = buildRemoteSong(
+          title: '离线',
+          artist: '歌手',
+          sourceId: 'webdav',
+          sourceSongId: '/offline.mp4',
+        );
+        final player = _ClearingPlayerController();
+        final controller = KtvController(
+          mediaLibraryRepository: createTestMediaLibraryRepository(),
+          aggregatedLibraryRepository: FakeAggregatedLibraryRepository(),
+          songProfileRepository: _FakeSongProfileRepository(),
+          playerController: player,
+          playableSongResolver: _OfflineResolver(),
+          songDownloadServices: {
+            'webdav': FakeCloudSongDownloadService(
+              sourceId: 'webdav',
+              downloadedSongs: [
+                CloudDownloadedSongRecord(
+                  sourceId: 'webdav',
+                  sourceSongId: song.sourceSongId,
+                  title: song.title,
+                  artist: song.artist,
+                  savedPath: file.path,
+                  savedAtMillis: 1,
+                ),
+              ],
+            ),
+          },
+          downloadTaskStore: MemoryDownloadTaskStore(),
+          playbackSessionStore: MemoryPlaybackSessionStore(
+            initialSession: PersistedPlaybackSession(
+              queuedSongs: [song],
+              playbackProgress: 0.25,
+              wasPlaying: false,
+              audioOutputMode: AudioOutputMode.accompaniment,
+            ),
+          ),
+        );
+        addTearDown(controller.dispose);
+        await controller.initialize();
+        expect(player.currentMediaPath, file.path);
+        expect(player.isPlaying, isFalse);
+        expect(player.audioOutputMode, AudioOutputMode.accompaniment);
+        await controller.clearQueueAndPlayback();
+        await controller.requestSong(song);
+        expect(player.currentMediaPath, file.path);
+        expect(player.isPlaying, isTrue);
+      },
+    );
+
+    test(
+      'startup restores cached songs and playback before remote refresh finishes',
+      () async {
+        final song = buildLocalSong(
+          title: '缓存歌曲',
+          artist: '歌手',
+          mediaPath: '/cached.mp4',
+        );
+        final repository = _BlockedRefreshRepository(song);
+        final player = FakePlayerController();
+        final controller = KtvController(
+          mediaLibraryRepository: createTestMediaLibraryRepository(
+            savedDirectory: '/music',
+          ),
+          aggregatedLibraryRepository: repository,
+          songProfileRepository: _FakeSongProfileRepository(),
+          playerController: player,
+          downloadTaskStore: MemoryDownloadTaskStore(),
+          playbackSessionStore: MemoryPlaybackSessionStore(
+            initialSession: PersistedPlaybackSession(
+              queuedSongs: [song],
+              playbackProgress: 0,
+              wasPlaying: true,
+              audioOutputMode: AudioOutputMode.original,
+            ),
+          ),
+        );
+        addTearDown(controller.dispose);
+        await controller.initialize().timeout(const Duration(seconds: 2));
+        expect(controller.librarySongs, [song]);
+        expect(player.isPlaying, isTrue);
+        expect(controller.isScanningLibrary, isTrue);
+        repository.refresh.completeError(StateError('NAS offline'));
+        await pumpEventQueue();
+        expect(controller.librarySongs, [song]);
+        expect(controller.libraryScanErrorMessage, contains('NAS offline'));
+        expect(controller.isScanningLibrary, isFalse);
+      },
+    );
+
+    test('scan failure preserves the last indexed songs', () async {
+      final song = buildLocalSong(title: '已有歌曲', artist: '歌手');
+      final repository = _BlockedRefreshRepository(song);
+      final controller = KtvController(
+        mediaLibraryRepository: createTestMediaLibraryRepository(),
+        aggregatedLibraryRepository: repository,
+        songProfileRepository: _FakeSongProfileRepository(),
+        playerController: FakePlayerController(),
+        downloadTaskStore: MemoryDownloadTaskStore(),
+        playbackSessionStore: MemoryPlaybackSessionStore(),
+      );
+      addTearDown(controller.dispose);
+      final scan = controller.scanLibrary('/music');
+      repository.refresh.completeError(StateError('source unavailable'));
+      expect(await scan, isFalse);
+      expect(controller.librarySongs, [song]);
+      expect(controller.libraryTotalCount, 1);
+      expect(
+        controller.libraryScanErrorMessage,
+        contains('source unavailable'),
+      );
+    });
+
+    test(
+      'an older scan cannot overwrite the new directory or its loading state',
+      () async {
+        final repository = _ConcurrentRefreshRepository();
+        final controller = KtvController(
+          mediaLibraryRepository: createTestMediaLibraryRepository(),
+          aggregatedLibraryRepository: repository,
+          songProfileRepository: _FakeSongProfileRepository(),
+          playerController: FakePlayerController(),
+          downloadTaskStore: MemoryDownloadTaskStore(),
+          playbackSessionStore: MemoryPlaybackSessionStore(),
+        );
+        addTearDown(controller.dispose);
+        final oldScan = controller.scanLibrary('/old');
+        final newScan = controller.scanLibrary('/new');
+        repository.pending['/old']!.completeError(
+          StateError('old source failed'),
+        );
+        expect(await oldScan, isFalse);
+        expect(controller.scanDirectoryPath, '/new');
+        expect(controller.libraryScanErrorMessage, isNull);
+        expect(controller.isScanningLibrary, isTrue);
+        repository.pending['/new']!.complete();
+        expect(await newScan, isTrue);
+        expect(controller.isScanningLibrary, isFalse);
+      },
+    );
+
+    test(
+      'background refresh can finish after the controller is disposed',
+      () async {
+        final repository = _BlockedRefreshRepository(
+          buildLocalSong(title: '缓存', artist: '歌手'),
+        );
+        final controller = KtvController(
+          mediaLibraryRepository: createTestMediaLibraryRepository(
+            savedDirectory: '/music',
+          ),
+          aggregatedLibraryRepository: repository,
+          songProfileRepository: _FakeSongProfileRepository(),
+          playerController: FakePlayerController(),
+          downloadTaskStore: MemoryDownloadTaskStore(),
+          playbackSessionStore: MemoryPlaybackSessionStore(),
+        );
+        await controller.initialize();
+        controller.dispose();
+        repository.refresh.completeError(StateError('offline'));
+        await pumpEventQueue();
+      },
+    );
+
     test('initialize restores saved local directory and loads songs', () async {
       final FakeMediaIndexStore mediaIndexStore = FakeMediaIndexStore(
         savedDirectory: '/music',
@@ -559,6 +790,12 @@ class _ResumedSessionPlayerController extends FakePlayerController {
 
 class _FakeSongProfileRepository extends SongProfileRepository {
   @override
+  Future<void> recordSongRequested({required Song song}) async {}
+
+  @override
+  Future<void> recordSongStarted({required Song song}) async {}
+
+  @override
   Future<Set<String>> loadFavoriteSongIds(Iterable<String> songIds) async {
     return <String>{};
   }
@@ -615,4 +852,39 @@ class _MutableSongProfileRepository extends SongProfileRepository {
 
   @override
   Future<void> close() async {}
+}
+
+class _ClearingPlayerController extends FakePlayerController {
+  @override
+  Future<void> clearMedia() async => setState(const PlayerState());
+}
+
+class _OfflineResolver implements PlayableSongResolver {
+  @override
+  Future<PlayableMediaResolution> resolve(Song song) async =>
+      throw StateError('network unavailable');
+}
+
+class _BlockedRefreshRepository extends FakeAggregatedLibraryRepository {
+  _BlockedRefreshRepository(Song song)
+    : super(
+        localSongsByDirectory: {
+          '/music': [song],
+        },
+      );
+  final Completer<void> refresh = Completer<void>();
+
+  @override
+  Future<void> refreshSources({String? localDirectory}) => refresh.future;
+}
+
+class _ConcurrentRefreshRepository extends FakeAggregatedLibraryRepository {
+  final Map<String, Completer<void>> pending = {};
+
+  @override
+  Future<void> refreshSources({String? localDirectory}) {
+    final completer = Completer<void>();
+    pending[localDirectory!] = completer;
+    return completer.future;
+  }
 }
