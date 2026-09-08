@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -7,6 +6,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
 import '../../../core/models/song.dart';
+import '../../../core/persistence/atomic_json_store.dart';
 
 typedef PlaybackSessionFileProvider = Future<File> Function();
 
@@ -82,22 +82,22 @@ class PersistedPlaybackSession {
   }
 
   static Song? _songFromJson(Map<String, Object?> json) {
-    final String? songId = json['songId'] as String?;
-    final String? sourceId = json['sourceId'] as String?;
-    final String? sourceSongId = json['sourceSongId'] as String?;
-    final String? title = json['title'] as String?;
-    final String? artist = json['artist'] as String?;
-    final String? searchIndex = json['searchIndex'] as String?;
-    final String? mediaPath = json['mediaPath'] as String?;
+    final Object? songId = json['songId'];
+    final Object? sourceId = json['sourceId'];
+    final Object? sourceSongId = json['sourceSongId'];
+    final Object? title = json['title'];
+    final Object? artist = json['artist'];
+    final Object? searchIndex = json['searchIndex'];
+    final Object? mediaPath = json['mediaPath'];
     final Object? languagesObject = json['languages'];
     final Object? tagsObject = json['tags'];
-    if (songId == null ||
-        sourceId == null ||
-        sourceSongId == null ||
-        title == null ||
-        artist == null ||
-        searchIndex == null ||
-        mediaPath == null ||
+    if (songId is! String ||
+        sourceId is! String ||
+        sourceSongId is! String ||
+        title is! String ||
+        artist is! String ||
+        searchIndex is! String ||
+        mediaPath is! String ||
         languagesObject is! List) {
       return null;
     }
@@ -105,10 +105,6 @@ class PersistedPlaybackSession {
     final List<String> languages = languagesObject.whereType<String>().toList(
       growable: false,
     );
-    if (languages.isEmpty) {
-      return null;
-    }
-
     final List<String> tags = tagsObject is List
         ? tagsObject.whereType<String>().toList(growable: false)
         : const <String>[];
@@ -131,22 +127,12 @@ class PlaybackSessionStore {
     : _fileProvider = fileProvider ?? _createDefaultFileProvider();
 
   final PlaybackSessionFileProvider _fileProvider;
+  late final AtomicJsonStore _store = AtomicJsonStore(_fileProvider);
   static int _fallbackFileSeed = 0;
 
   Future<PersistedPlaybackSession?> loadSession() async {
-    final File file = await _fileProvider();
-    if (!await file.exists()) {
-      return null;
-    }
-    final String raw = await file.readAsString();
-    if (raw.trim().isEmpty) {
-      return null;
-    }
-
-    final Object? decoded = jsonDecode(raw);
-    if (decoded is! Map) {
-      return null;
-    }
+    final decoded = await _store.read();
+    if (decoded == null) return null;
     final Object? sessionObject = decoded['session'];
     if (sessionObject is! Map) {
       return null;
@@ -154,23 +140,11 @@ class PlaybackSessionStore {
     return PersistedPlaybackSession.fromJson(sessionObject);
   }
 
-  Future<void> saveSession(PersistedPlaybackSession session) async {
-    final File file = await _fileProvider();
-    await file.parent.create(recursive: true);
-    await file.writeAsString(
-      const JsonEncoder.withIndent(
-        '  ',
-      ).convert(<String, Object?>{'version': 1, 'session': session.toJson()}),
-      flush: true,
-    );
+  Future<void> saveSession(PersistedPlaybackSession session) {
+    return _store.write({'version': 1, 'session': session.toJson()});
   }
 
-  Future<void> clearSession() async {
-    final File file = await _fileProvider();
-    if (await file.exists()) {
-      await file.delete();
-    }
-  }
+  Future<void> clearSession() => _store.clear();
 
   static PlaybackSessionFileProvider _createDefaultFileProvider() {
     File? resolvedFile;

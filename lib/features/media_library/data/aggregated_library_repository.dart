@@ -6,6 +6,18 @@ import '../../ktv/application/ktv_state.dart';
 import 'local_song_source_adapter.dart';
 import 'media_library_repository.dart';
 
+class SourceRefreshException implements Exception {
+  SourceRefreshException(Map<String, Object> failures)
+    : failures = Map<String, Object>.unmodifiable(failures);
+
+  final Map<String, Object> failures;
+
+  @override
+  String toString() => failures.entries
+      .map((entry) => '${entry.key}: ${entry.value}')
+      .join('; ');
+}
+
 abstract class AggregatedSongSource {
   String get sourceId;
 
@@ -94,12 +106,16 @@ class DefaultAggregatedLibraryRepository
 
   @override
   Future<void> refreshSources({String? localDirectory}) async {
+    final Map<String, Object> failures = <String, Object>{};
     for (final AggregatedSongSource source in _sources) {
-      if (!source.isAvailable(localDirectory: localDirectory)) {
-        continue;
+      try {
+        if (!source.isAvailable(localDirectory: localDirectory)) continue;
+        await source.refresh(localDirectory: localDirectory);
+      } catch (error) {
+        failures[source.sourceId] = error;
       }
-      await source.refresh(localDirectory: localDirectory);
     }
+    if (failures.isNotEmpty) throw SourceRefreshException(failures);
   }
 
   @override

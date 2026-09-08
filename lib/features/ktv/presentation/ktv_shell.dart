@@ -99,6 +99,7 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final AppLifecycleState previousState = _appLifecycleState;
     _appLifecycleState = state;
+    _controller.setPlaybackForeground(state == AppLifecycleState.resumed);
     _pruneExpiredSuppressedDownloadErrors();
     if (_isBackgroundLifecycle(state) &&
         !_isBackgroundLifecycle(previousState)) {

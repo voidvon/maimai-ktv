@@ -26,22 +26,40 @@ class LibrarySession {
        _libraryRepository = libraryRepository,
        _songProfileRepository = songProfileRepository,
        _readState = readState,
-       _writeState = writeState;
+       _stateWriter = writeState;
 
   final MediaLibraryRepository _directoryRepository;
   final AggregatedLibraryRepository _libraryRepository;
   final SongProfileRepository _songProfileRepository;
   final KtvStateReader _readState;
-  final KtvStateWriter _writeState;
+  final KtvStateWriter _stateWriter;
+  bool _disposed = false;
+
+  void _writeState(KtvState state) {
+    if (!_disposed) _stateWriter(state);
+  }
+
+  void dispose() {
+    _disposed = true;
+    _libraryQueryGeneration += 1;
+  }
+
   final String allLanguagesLabel;
 
   int _libraryQueryGeneration = 0;
+  int _refreshGeneration = 0;
+
+  bool _isCurrentRefresh(int generation, String? directory) =>
+      !_disposed &&
+      generation == _refreshGeneration &&
+      _readState().scanDirectoryPath == directory;
 
   Future<void> restoreSavedDirectory() async {
     final String? savedDirectory = await _directoryRepository
         .loadSelectedDirectory();
     if (savedDirectory == null) {
       await _syncConfiguredSourceFlags(localDirectory: null);
+      await reloadLibraryPage(pageIndex: 0);
       return;
     }
 
@@ -51,6 +69,7 @@ class LibrarySession {
     if (!hasAccess) {
       await _directoryRepository.clearDirectoryAccess(path: savedDirectory);
       await _syncConfiguredSourceFlags(localDirectory: null);
+      await reloadLibraryPage(pageIndex: 0);
       return;
     }
 
@@ -64,7 +83,7 @@ class LibrarySession {
         hasConfiguredAggregatedSources: true,
       ),
     );
-    await scanLibrary(savedDirectory);
+    await reloadLibraryPage(pageIndex: 0);
   }
 
   Future<void> handleSelectedDirectory(String directory) async {
@@ -83,6 +102,8 @@ class LibrarySession {
   }
 
   Future<bool> scanLibrary(String directory) async {
+    if (_disposed) return false;
+    final int generation = ++_refreshGeneration;
     _writeState(
       _readState().copyWith(
         scanDirectoryPath: directory,
@@ -96,23 +117,20 @@ class LibrarySession {
     );
 
     try {
-      await _libraryRepository.refreshSources(localDirectory: directory);
+      await _refreshSourcesAndRetainIndex(directory, generation);
+      if (!_isCurrentRefresh(generation, directory)) return false;
       await reloadLibraryPage(pageIndex: 0, clearErrorMessage: true);
       return true;
     } catch (error) {
+      if (!_isCurrentRefresh(generation, directory)) return false;
       _writeState(
-        _readState().copyWith(
-          libraryPageSongs: const <Song>[],
-          libraryPageArtists: const <Artist>[],
-          libraryFavoriteSongIds: const <String>{},
-          libraryTotalCount: 0,
-          libraryPageIndex: 0,
-          libraryScanErrorMessage: '扫描本地目录失败：$error',
-        ),
+        _readState().copyWith(libraryScanErrorMessage: '刷新数据源失败：$error'),
       );
       return false;
     } finally {
-      _writeState(_readState().copyWith(isScanningLibrary: false));
+      if (_isCurrentRefresh(generation, directory)) {
+        _writeState(_readState().copyWith(isScanningLibrary: false));
+      }
     }
   }
 
@@ -143,9 +161,10 @@ class LibrarySession {
   }
 
   Future<void> refreshLibraryIndexInBackground(String directory) async {
-    if (_readState().scanDirectoryPath != directory) {
+    if (_disposed || _readState().scanDirectoryPath != directory) {
       return;
     }
+    final int generation = ++_refreshGeneration;
     _writeState(
       _readState().copyWith(
         isScanningLibrary: true,
@@ -153,8 +172,8 @@ class LibrarySession {
       ),
     );
     try {
-      await _libraryRepository.refreshSources(localDirectory: directory);
-      if (_readState().scanDirectoryPath != directory) {
+      await _refreshSourcesAndRetainIndex(directory, generation);
+      if (!_isCurrentRefresh(generation, directory)) {
         return;
       }
       await reloadLibraryPage(
@@ -163,39 +182,61 @@ class LibrarySession {
         clearErrorMessage: true,
       );
     } catch (error) {
-      if (_readState().scanDirectoryPath != directory) {
+      if (!_isCurrentRefresh(generation, directory)) {
         return;
       }
       _writeState(
         _readState().copyWith(libraryScanErrorMessage: '后台刷新本地目录失败：$error'),
       );
     } finally {
-      if (_readState().scanDirectoryPath == directory) {
+      if (_isCurrentRefresh(generation, directory)) {
         _writeState(_readState().copyWith(isScanningLibrary: false));
       }
     }
   }
 
   Future<void> refreshConfiguredSources() async {
+    if (_disposed) return;
+    final int generation = ++_refreshGeneration;
     final KtvState state = _readState();
     final String? directory = state.scanDirectoryPath;
     _writeState(
       state.copyWith(isScanningLibrary: true, libraryScanErrorMessage: null),
     );
     try {
-      await _libraryRepository.refreshSources(localDirectory: directory);
+      await _refreshSourcesAndRetainIndex(directory, generation);
+      if (!_isCurrentRefresh(generation, directory)) return;
       await _syncConfiguredSourceFlags(localDirectory: directory);
+      if (!_isCurrentRefresh(generation, directory)) return;
       await reloadLibraryPage(
         pageIndex: 0,
         pageSize: state.libraryPageSize,
         clearErrorMessage: true,
       );
     } catch (error) {
+      if (!_isCurrentRefresh(generation, directory)) return;
       _writeState(
         _readState().copyWith(libraryScanErrorMessage: '刷新数据源失败：$error'),
       );
     } finally {
-      _writeState(_readState().copyWith(isScanningLibrary: false));
+      if (_isCurrentRefresh(generation, directory)) {
+        _writeState(_readState().copyWith(isScanningLibrary: false));
+      }
+    }
+  }
+
+  // Reload the last successful index even when one or more sources fail.
+  Future<void> _refreshSourcesAndRetainIndex(
+    String? directory,
+    int generation,
+  ) async {
+    try {
+      await _libraryRepository.refreshSources(localDirectory: directory);
+    } catch (_) {
+      if (_isCurrentRefresh(generation, directory)) {
+        await reloadLibraryPage(pageIndex: 0);
+      }
+      rethrow;
     }
   }
 
@@ -207,6 +248,7 @@ class LibrarySession {
     int? retainedPageIndex,
     int? retainedPageSize,
   }) async {
+    if (_disposed) return;
     final KtvState state = _readState();
     final String? directory = state.scanDirectoryPath;
     final bool requiresLocalDirectory =

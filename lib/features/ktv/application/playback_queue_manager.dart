@@ -9,12 +9,18 @@ class PlaybackQueueManager {
   const PlaybackQueueManager({
     required this.playerController,
     this.playableSongResolver = const DefaultPlayableSongResolver(),
+    this.isActive,
   });
 
   final PlayerController playerController;
   final PlayableSongResolver playableSongResolver;
+  final bool Function()? isActive;
 
-  Future<List<Song>> requestSong(List<Song> queuedSongs, Song song) async {
+  Future<List<Song>> requestSong(
+    List<Song> queuedSongs,
+    Song song, {
+    bool Function()? canStartPlayback,
+  }) async {
     final List<Song> nextQueue = List<Song>.of(queuedSongs);
     final bool hasCurrentSong =
         nextQueue.isNotEmpty && playerController.hasMedia;
@@ -33,6 +39,8 @@ class PlaybackQueueManager {
     final PlayableMediaResolution media = await playableSongResolver.resolve(
       song,
     );
+    if (canStartPlayback?.call() == false) return queuedSongs;
+    if (isActive?.call() == false) return queuedSongs;
     await playerController.openMedia(
       MediaSource(path: media.localPath, displayName: media.displayName),
     );
@@ -55,7 +63,7 @@ class PlaybackQueueManager {
   List<Song> removeQueuedSong(List<Song> queuedSongs, Song song) {
     final List<Song> nextQueue = List<Song>.of(queuedSongs);
     final int currentIndex = nextQueue.indexOf(song);
-    if (currentIndex <= 0) {
+    if (currentIndex < 0 || (currentIndex == 0 && playerController.hasMedia)) {
       return nextQueue;
     }
     nextQueue.removeAt(currentIndex);
@@ -99,7 +107,7 @@ class PlaybackQueueManager {
     }
 
     final List<Song> remainingQueue = List<Song>.of(queuedSongs);
-    if (remainingQueue.isNotEmpty) {
+    if (remainingQueue.isNotEmpty && playerController.hasMedia) {
       remainingQueue.removeAt(0);
     }
 
@@ -120,6 +128,7 @@ class PlaybackQueueManager {
     final PlayableMediaResolution media = await playableSongResolver.resolve(
       nextSong,
     );
+    if (isActive?.call() == false) return queuedSongs;
     await playerController.openMedia(
       MediaSource(path: media.localPath, displayName: media.displayName),
     );

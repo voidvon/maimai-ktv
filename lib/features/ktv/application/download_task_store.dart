@@ -1,9 +1,9 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
+import '../../../core/persistence/atomic_json_store.dart';
 import 'download_manager_models.dart';
 
 typedef DownloadTaskFileProvider = Future<File> Function();
@@ -13,21 +13,11 @@ class DownloadTaskStore {
     : _fileProvider = fileProvider ?? _defaultFileProvider;
 
   final DownloadTaskFileProvider _fileProvider;
+  late final AtomicJsonStore _store = AtomicJsonStore(_fileProvider);
 
   Future<List<DownloadingSongItem>> loadTasks() async {
-    final File file = await _fileProvider();
-    if (!await file.exists()) {
-      return const <DownloadingSongItem>[];
-    }
-    final String raw = await file.readAsString();
-    if (raw.trim().isEmpty) {
-      return const <DownloadingSongItem>[];
-    }
-
-    final Object? decoded = jsonDecode(raw);
-    if (decoded is! Map) {
-      return const <DownloadingSongItem>[];
-    }
+    final decoded = await _store.read();
+    if (decoded == null) return const <DownloadingSongItem>[];
     final Object? tasksObject = decoded['tasks'];
     if (tasksObject is! List) {
       return const <DownloadingSongItem>[];
@@ -51,18 +41,11 @@ class DownloadTaskStore {
         .toList(growable: false);
   }
 
-  Future<void> saveTasks(List<DownloadingSongItem> tasks) async {
-    final File file = await _fileProvider();
-    await file.parent.create(recursive: true);
-    await file.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(<String, Object?>{
-        'version': 1,
-        'tasks': tasks
-            .map((DownloadingSongItem item) => item.toJson())
-            .toList(),
-      }),
-      flush: true,
-    );
+  Future<void> saveTasks(List<DownloadingSongItem> tasks) {
+    return _store.write({
+      'version': 1,
+      'tasks': tasks.map((item) => item.toJson()).toList(),
+    });
   }
 
   static Future<File> _defaultFileProvider() async {

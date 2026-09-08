@@ -27,8 +27,6 @@ class BaiduPanSongDownloadService extends CloudSongDownloadService {
          downloadIndexFileProvider:
              downloadIndexFileProvider ??
              (() => resolveBaiduPanStoreFile('downloaded_songs.json')),
-         jsonMapReader: readJsonMapFile,
-         jsonMapWriter: writeJsonMapFile,
          defaultFileStem: 'baidu_pan_song',
        );
 

@@ -16,8 +16,6 @@ class WebDavSongDownloadService extends CloudSongDownloadService {
          downloadIndexFileProvider:
              downloadIndexFileProvider ??
              (() => resolveWebDavStoreFile('downloaded_songs.json')),
-         jsonMapReader: readWebDavJsonMap,
-         jsonMapWriter: writeWebDavJsonMap,
          defaultFileStem: 'webdav_song',
        );
 }
