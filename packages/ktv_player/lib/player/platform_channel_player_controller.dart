@@ -27,6 +27,7 @@ abstract class PlatformChannelPlayerController extends PlayerController {
   final NativePlayerChannels _channels;
   final PlatformPlayerStateStore _stateStore = PlatformPlayerStateStore();
   final ChangeNotifier _videoViewNotifier = ChangeNotifier();
+  final ChangeNotifier _progressNotifier = ChangeNotifier();
   late final StreamSubscription<dynamic> _eventSubscription;
   late final Widget _videoView = buildPlatformVideoView();
   bool _showsVideoView = false;
@@ -104,6 +105,7 @@ abstract class PlatformChannelPlayerController extends PlayerController {
     _stateStore.applySnapshot(NativePlayerSnapshot.fromMap(snapshot));
     _stateStore.setPlaybackDiagnostics(_buildDiagnostics());
     _notifyVideoViewListenersIfNeeded();
+    _progressNotifier.notifyListeners();
     notifyListeners();
   }
 
@@ -117,7 +119,7 @@ abstract class PlatformChannelPlayerController extends PlayerController {
       ),
     );
     if (didChange) {
-      notifyListeners();
+      _progressNotifier.notifyListeners();
     }
   }
 
@@ -153,6 +155,7 @@ abstract class PlatformChannelPlayerController extends PlayerController {
       initializingDiagnostics: initializingDiagnostics,
     );
     _notifyVideoViewListenersIfNeeded();
+    _progressNotifier.notifyListeners();
     notifyListeners();
 
     try {
@@ -169,6 +172,7 @@ abstract class PlatformChannelPlayerController extends PlayerController {
         await _ensurePlayingAfterOpen();
       } else {
         _stateStore.setPlaybackDiagnostics(_buildDiagnostics());
+        _progressNotifier.notifyListeners();
         notifyListeners();
       }
     } catch (error) {
@@ -177,6 +181,7 @@ abstract class PlatformChannelPlayerController extends PlayerController {
       _stateStore.setPlaybackError('播放失败：$error');
       _stateStore.setPlaybackDiagnostics(_buildDiagnostics());
       _notifyVideoViewListenersIfNeeded();
+      _progressNotifier.notifyListeners();
       notifyListeners();
     }
   }
@@ -222,6 +227,7 @@ abstract class PlatformChannelPlayerController extends PlayerController {
 
     final normalizedProgress = progress.clamp(0.0, 1.0);
     _stateStore.applyLocalSeekPreview(normalizedProgress);
+    _progressNotifier.notifyListeners();
     notifyListeners();
 
     try {
@@ -298,6 +304,7 @@ abstract class PlatformChannelPlayerController extends PlayerController {
       await _channels.invoke('clearMedia');
       _stateStore.clearMedia();
       _notifyVideoViewListenersIfNeeded();
+      _progressNotifier.notifyListeners();
       notifyListeners();
     } catch (error) {
       _stateStore.setPlaybackError('清空播放器失败：$error');
@@ -309,6 +316,9 @@ abstract class PlatformChannelPlayerController extends PlayerController {
   Listenable get videoViewListenable => _videoViewNotifier;
 
   @override
+  Listenable get playbackProgressListenable => _progressNotifier;
+
+  @override
   Widget? buildVideoView() => _videoView;
 
   @override
@@ -316,6 +326,7 @@ abstract class PlatformChannelPlayerController extends PlayerController {
     unawaited(_eventSubscription.cancel());
     unawaited(_channels.disposePlayer());
     _videoViewNotifier.dispose();
+    _progressNotifier.dispose();
     super.dispose();
   }
 }

@@ -73,6 +73,7 @@ class MediaIndexStore {
   static const String _databaseName = 'ktv_media_index.db';
   static const int _databaseVersion = 4;
   static const int _sqlBatchSize = 400;
+  static const int _maxPageCursorCacheEntries = 16;
 
   static const String sourceSongItemsTable = 'source_song_items';
   static const String aggregateSongItemsTable = 'aggregate_song_items';
@@ -126,6 +127,10 @@ class MediaIndexStore {
   Future<void>? _pendingAggregateIndexCheck;
   bool _aggregateIndexVerified = false;
   int _aggregateIndexGeneration = 0;
+  final Map<_SongPageCursorKey, _SongPageCursor> _songPageCursors =
+      <_SongPageCursorKey, _SongPageCursor>{};
+  final Map<_ArtistPageCursorKey, _ArtistPageCursor> _artistPageCursors =
+      <_ArtistPageCursorKey, _ArtistPageCursor>{};
 
   Future<Database> get database => _database ??= _openDatabase();
 
@@ -133,8 +138,7 @@ class MediaIndexStore {
     final Future<Database>? databaseFuture = _database;
     _database = null;
     _pendingAggregateIndexCheck = null;
-    _aggregateIndexVerified = false;
-    _aggregateIndexGeneration += 1;
+    _invalidateAggregateIndex();
     if (databaseFuture == null) {
       return;
     }
@@ -203,84 +207,88 @@ class MediaIndexStore {
     required List<SourceSongRecord> songs,
   }) async {
     final Database db = await database;
-    _aggregateIndexGeneration += 1;
-    _aggregateIndexVerified = false;
+    _invalidateAggregateIndex();
     final int now = DateTime.now().millisecondsSinceEpoch;
-    return db.transaction((Transaction txn) async {
-      final List<Map<String, Object?>> oldAggregateRows = await txn.query(
-        aggregateSongLinksTable,
-        columns: <String>[columnAggregateSongId],
-        where: '$columnSourceType = ? AND $columnSourceRootId = ?',
-        whereArgs: <Object?>[sourceType, sourceRootId],
-      );
-      final Set<String> affectedAggregateIds = oldAggregateRows
-          .map(
-            (Map<String, Object?> row) =>
-                row[columnAggregateSongId]?.toString() ?? '',
-          )
-          .where((String value) => value.isNotEmpty)
-          .toSet();
-
-      await txn.delete(
-        aggregateSongLinksTable,
-        where: '$columnSourceType = ? AND $columnSourceRootId = ?',
-        whereArgs: <Object?>[sourceType, sourceRootId],
-      );
-      await txn.delete(
-        sourceSongItemsTable,
-        where: '$columnSourceType = ? AND $columnSourceRootId = ?',
-        whereArgs: <Object?>[sourceType, sourceRootId],
-      );
-
-      final Batch insertBatch = txn.batch();
-      for (final SourceSongRecord song in songs) {
-        final String aggregateSongId = buildAggregateSongId(
-          title: song.title,
-          artist: song.artist,
+    try {
+      return await db.transaction((Transaction txn) async {
+        final List<Map<String, Object?>> oldAggregateRows = await txn.query(
+          aggregateSongLinksTable,
+          columns: <String>[columnAggregateSongId],
+          where: '$columnSourceType = ? AND $columnSourceRootId = ?',
+          whereArgs: <Object?>[sourceType, sourceRootId],
         );
-        affectedAggregateIds.add(aggregateSongId);
-        insertBatch.insert(sourceSongItemsTable, <String, Object?>{
-          columnSourceType: song.sourceType,
-          columnSourceSongId: song.sourceSongId,
-          columnSourceRootId: song.sourceRootId,
-          columnTitle: song.title,
-          columnArtist: song.artist,
-          columnLanguagesJson: _encodeList(song.languages),
-          columnTagsJson: _encodeList(song.tags),
-          columnSearchIndex: song.searchIndex,
-          columnMediaLocator: song.mediaLocator,
-          columnFileFingerprint: song.fileFingerprint,
-          columnFileSize: song.fileSize,
-          columnModifiedAt: song.modifiedAtMillis,
-          columnAvailabilityStatus: song.availabilityStatus,
-          columnRawPayloadJson: song.rawPayloadJson,
-          columnUpdatedAt: now,
+        final Set<String> affectedAggregateIds = oldAggregateRows
+            .map(
+              (Map<String, Object?> row) =>
+                  row[columnAggregateSongId]?.toString() ?? '',
+            )
+            .where((String value) => value.isNotEmpty)
+            .toSet();
+
+        await txn.delete(
+          aggregateSongLinksTable,
+          where: '$columnSourceType = ? AND $columnSourceRootId = ?',
+          whereArgs: <Object?>[sourceType, sourceRootId],
+        );
+        await txn.delete(
+          sourceSongItemsTable,
+          where: '$columnSourceType = ? AND $columnSourceRootId = ?',
+          whereArgs: <Object?>[sourceType, sourceRootId],
+        );
+
+        final Batch insertBatch = txn.batch();
+        for (final SourceSongRecord song in songs) {
+          final String aggregateSongId = buildAggregateSongId(
+            title: song.title,
+            artist: song.artist,
+          );
+          affectedAggregateIds.add(aggregateSongId);
+          insertBatch.insert(sourceSongItemsTable, <String, Object?>{
+            columnSourceType: song.sourceType,
+            columnSourceSongId: song.sourceSongId,
+            columnSourceRootId: song.sourceRootId,
+            columnTitle: song.title,
+            columnArtist: song.artist,
+            columnLanguagesJson: _encodeList(song.languages),
+            columnTagsJson: _encodeList(song.tags),
+            columnSearchIndex: song.searchIndex,
+            columnMediaLocator: song.mediaLocator,
+            columnFileFingerprint: song.fileFingerprint,
+            columnFileSize: song.fileSize,
+            columnModifiedAt: song.modifiedAtMillis,
+            columnAvailabilityStatus: song.availabilityStatus,
+            columnRawPayloadJson: song.rawPayloadJson,
+            columnUpdatedAt: now,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+          insertBatch.insert(aggregateSongLinksTable, <String, Object?>{
+            columnAggregateSongId: aggregateSongId,
+            columnSourceType: song.sourceType,
+            columnSourceSongId: song.sourceSongId,
+            columnSourceRootId: song.sourceRootId,
+            columnMatchScore: 1.0,
+            columnIsPrimary: 0,
+            columnLinkedAt: now,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+        await insertBatch.commit(noResult: true);
+
+        await _refreshAggregateEntries(txn, affectedAggregateIds);
+
+        await txn.insert(sourceSyncStatesTable, <String, Object?>{
+          columnSourceType: sourceType,
+          columnSourceRootId: sourceRootId,
+          columnSyncToken: null,
+          columnLastSyncedAt: now,
+          columnSyncStatus: 'ready',
+          columnLastError: null,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
-        insertBatch.insert(aggregateSongLinksTable, <String, Object?>{
-          columnAggregateSongId: aggregateSongId,
-          columnSourceType: song.sourceType,
-          columnSourceSongId: song.sourceSongId,
-          columnSourceRootId: song.sourceRootId,
-          columnMatchScore: 1.0,
-          columnIsPrimary: 0,
-          columnLinkedAt: now,
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
-      }
-      await insertBatch.commit(noResult: true);
 
-      await _refreshAggregateEntries(txn, affectedAggregateIds);
-
-      await txn.insert(sourceSyncStatesTable, <String, Object?>{
-        columnSourceType: sourceType,
-        columnSourceRootId: sourceRootId,
-        columnSyncToken: null,
-        columnLastSyncedAt: now,
-        columnSyncStatus: 'ready',
-        columnLastError: null,
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
-
-      return songs.length;
-    });
+        return songs.length;
+      });
+    } finally {
+      _aggregateIndexGeneration += 1;
+      _clearPageCursorCaches();
+    }
   }
 
   Future<void> clearSourceSongs({
@@ -288,48 +296,52 @@ class MediaIndexStore {
     String? sourceRootId,
   }) async {
     final Database db = await database;
-    _aggregateIndexGeneration += 1;
-    _aggregateIndexVerified = false;
-    await db.transaction((Transaction txn) async {
-      final String whereClause = sourceRootId == null
-          ? '$columnSourceType = ?'
-          : '$columnSourceType = ? AND $columnSourceRootId = ?';
-      final List<Object?> whereArgs = sourceRootId == null
-          ? <Object?>[sourceType]
-          : <Object?>[sourceType, sourceRootId];
+    _invalidateAggregateIndex();
+    try {
+      await db.transaction((Transaction txn) async {
+        final String whereClause = sourceRootId == null
+            ? '$columnSourceType = ?'
+            : '$columnSourceType = ? AND $columnSourceRootId = ?';
+        final List<Object?> whereArgs = sourceRootId == null
+            ? <Object?>[sourceType]
+            : <Object?>[sourceType, sourceRootId];
 
-      final List<Map<String, Object?>> oldAggregateRows = await txn.query(
-        aggregateSongLinksTable,
-        columns: <String>[columnAggregateSongId],
-        where: whereClause,
-        whereArgs: whereArgs,
-      );
-      final Set<String> affectedAggregateIds = oldAggregateRows
-          .map(
-            (Map<String, Object?> row) =>
-                row[columnAggregateSongId]?.toString() ?? '',
-          )
-          .where((String value) => value.isNotEmpty)
-          .toSet();
+        final List<Map<String, Object?>> oldAggregateRows = await txn.query(
+          aggregateSongLinksTable,
+          columns: <String>[columnAggregateSongId],
+          where: whereClause,
+          whereArgs: whereArgs,
+        );
+        final Set<String> affectedAggregateIds = oldAggregateRows
+            .map(
+              (Map<String, Object?> row) =>
+                  row[columnAggregateSongId]?.toString() ?? '',
+            )
+            .where((String value) => value.isNotEmpty)
+            .toSet();
 
-      await txn.delete(
-        aggregateSongLinksTable,
-        where: whereClause,
-        whereArgs: whereArgs,
-      );
-      await txn.delete(
-        sourceSongItemsTable,
-        where: whereClause,
-        whereArgs: whereArgs,
-      );
-      await txn.delete(
-        sourceSyncStatesTable,
-        where: whereClause,
-        whereArgs: whereArgs,
-      );
+        await txn.delete(
+          aggregateSongLinksTable,
+          where: whereClause,
+          whereArgs: whereArgs,
+        );
+        await txn.delete(
+          sourceSongItemsTable,
+          where: whereClause,
+          whereArgs: whereArgs,
+        );
+        await txn.delete(
+          sourceSyncStatesTable,
+          where: whereClause,
+          whereArgs: whereArgs,
+        );
 
-      await _refreshAggregateEntries(txn, affectedAggregateIds);
-    });
+        await _refreshAggregateEntries(txn, affectedAggregateIds);
+      });
+    } finally {
+      _aggregateIndexGeneration += 1;
+      _clearPageCursorCaches();
+    }
   }
 
   Future<void> upsertSourceSyncState({
@@ -569,38 +581,158 @@ class MediaIndexStore {
       searchQuery: searchQuery,
       aggregateAlias: 'a',
     );
-    final int totalCount = _firstIntValue(
-      await db.rawQuery('''
-        SELECT COUNT(*)
+    final int queryGeneration = _aggregateIndexGeneration;
+    final _SongPageCursorKey cursorKey = _SongPageCursorKey(
+      activeLocalRootId: _normalizeCursorLocalRootId(
+        activeLocalRootId: activeLocalRootId,
+        localOnly: localOnly,
+      ),
+      localOnly: localOnly,
+      language: language.trim(),
+      artist: artist.trim(),
+      pageSize: normalizedPageSize,
+    );
+    final _SongPageCursor? cachedCursor = _getLruEntry(
+      _songPageCursors,
+      cursorKey,
+    );
+    final bool useKeyset =
+        normalizedPageIndex > 0 &&
+        cachedCursor != null &&
+        cachedCursor.pageIndex == normalizedPageIndex - 1 &&
+        cachedCursor.totalCount > 0;
+
+    final int totalCount;
+    if (useKeyset) {
+      totalCount = cachedCursor.totalCount;
+    } else {
+      totalCount = _firstIntValue(
+        await db.rawQuery('''
+          SELECT COUNT(*)
+          FROM $aggregateSongItemsTable a
+          WHERE ${whereClause.sql}
+          ''', whereClause.args),
+      );
+      if (totalCount == 0) {
+        if (_aggregateIndexGeneration == queryGeneration) {
+          _songPageCursors.remove(cursorKey);
+        }
+        return SongPage(
+          songs: const <Song>[],
+          totalCount: 0,
+          pageIndex: normalizedPageIndex,
+          pageSize: normalizedPageSize,
+        );
+      }
+    }
+
+    final List<Map<String, Object?>> pageRows;
+    if (useKeyset) {
+      pageRows = await db.rawQuery(
+        '''
+        SELECT
+          a.$columnAggregateSongId,
+          a.$columnCanonicalTitle,
+          a.$columnCanonicalArtist
         FROM $aggregateSongItemsTable a
         WHERE ${whereClause.sql}
-        ''', whereClause.args),
-    );
-    if (totalCount == 0) {
+          AND (
+            a.$columnCanonicalTitle COLLATE NOCASE > ?
+            OR (
+              a.$columnCanonicalTitle COLLATE NOCASE = ?
+              AND a.$columnCanonicalArtist COLLATE NOCASE > ?
+            )
+            OR (
+              a.$columnCanonicalTitle COLLATE NOCASE = ?
+              AND a.$columnCanonicalArtist COLLATE NOCASE = ?
+              AND a.$columnAggregateSongId > ?
+            )
+          )
+        ORDER BY a.$columnCanonicalTitle COLLATE NOCASE ASC,
+                 a.$columnCanonicalArtist COLLATE NOCASE ASC,
+                 a.$columnAggregateSongId ASC
+        LIMIT ?
+        ''',
+        <Object?>[
+          ...whereClause.args,
+          cachedCursor.lastTitle,
+          cachedCursor.lastTitle,
+          cachedCursor.lastArtist,
+          cachedCursor.lastTitle,
+          cachedCursor.lastArtist,
+          cachedCursor.lastAggregateSongId,
+          normalizedPageSize,
+        ],
+      );
+    } else if (normalizedPageIndex == 0) {
+      pageRows = await db.rawQuery(
+        '''
+        SELECT
+          a.$columnAggregateSongId,
+          a.$columnCanonicalTitle,
+          a.$columnCanonicalArtist
+        FROM $aggregateSongItemsTable a
+        WHERE ${whereClause.sql}
+        ORDER BY a.$columnCanonicalTitle COLLATE NOCASE ASC,
+                 a.$columnCanonicalArtist COLLATE NOCASE ASC,
+                 a.$columnAggregateSongId ASC
+        LIMIT ?
+        ''',
+        <Object?>[...whereClause.args, normalizedPageSize],
+      );
+    } else {
+      pageRows = await db.rawQuery(
+        '''
+        SELECT
+          a.$columnAggregateSongId,
+          a.$columnCanonicalTitle,
+          a.$columnCanonicalArtist
+        FROM $aggregateSongItemsTable a
+        WHERE ${whereClause.sql}
+        ORDER BY a.$columnCanonicalTitle COLLATE NOCASE ASC,
+                 a.$columnCanonicalArtist COLLATE NOCASE ASC,
+                 a.$columnAggregateSongId ASC
+        LIMIT ? OFFSET ?
+        ''',
+        <Object?>[
+          ...whereClause.args,
+          normalizedPageSize,
+          normalizedPageIndex * normalizedPageSize,
+        ],
+      );
+    }
+
+    if (pageRows.isEmpty) {
       return SongPage(
         songs: const <Song>[],
-        totalCount: 0,
+        totalCount: totalCount,
         pageIndex: normalizedPageIndex,
         pageSize: normalizedPageSize,
       );
     }
 
-    final List<Map<String, Object?>> pageRows = await db.rawQuery(
-      '''
-      SELECT a.$columnAggregateSongId
-      FROM $aggregateSongItemsTable a
-      WHERE ${whereClause.sql}
-      ORDER BY a.$columnCanonicalTitle COLLATE NOCASE ASC,
-               a.$columnCanonicalArtist COLLATE NOCASE ASC,
-               a.$columnAggregateSongId ASC
-      LIMIT ? OFFSET ?
-      ''',
-      <Object?>[
-        ...whereClause.args,
-        normalizedPageSize,
-        normalizedPageIndex * normalizedPageSize,
-      ],
-    );
+    if (_aggregateIndexGeneration == queryGeneration) {
+      final Map<String, Object?> lastRow = pageRows.last;
+      final Object? lastTitle = lastRow[columnCanonicalTitle];
+      final Object? lastArtist = lastRow[columnCanonicalArtist];
+      final Object? lastAggregateSongId = lastRow[columnAggregateSongId];
+      if (lastTitle is String &&
+          lastArtist is String &&
+          lastAggregateSongId is String) {
+        _putLruEntry(
+          _songPageCursors,
+          cursorKey,
+          _SongPageCursor(
+            totalCount: totalCount,
+            pageIndex: normalizedPageIndex,
+            lastTitle: lastTitle,
+            lastArtist: lastArtist,
+            lastAggregateSongId: lastAggregateSongId,
+          ),
+        );
+      }
+    }
+
     final List<String> aggregateSongIds = pageRows
         .map((Map<String, Object?> row) => row[columnAggregateSongId])
         .whereType<String>()
@@ -929,40 +1061,142 @@ class MediaIndexStore {
       );
     }
 
-    final int totalCount = _firstIntValue(
-      await db.rawQuery('''
-        SELECT COUNT(DISTINCT aa.$columnArtistName)
+    final int queryGeneration = _aggregateIndexGeneration;
+    final _ArtistPageCursorKey cursorKey = _ArtistPageCursorKey(
+      activeLocalRootId: _normalizeCursorLocalRootId(
+        activeLocalRootId: activeLocalRootId,
+        localOnly: localOnly,
+      ),
+      localOnly: localOnly,
+      language: language.trim(),
+      pageSize: normalizedPageSize,
+    );
+    final _ArtistPageCursor? cachedCursor = _getLruEntry(
+      _artistPageCursors,
+      cursorKey,
+    );
+    final bool useKeyset =
+        normalizedPageIndex > 0 &&
+        cachedCursor != null &&
+        cachedCursor.pageIndex == normalizedPageIndex - 1 &&
+        cachedCursor.totalCount > 0;
+
+    final int totalCount;
+    if (useKeyset) {
+      totalCount = cachedCursor.totalCount;
+    } else {
+      totalCount = _firstIntValue(
+        await db.rawQuery('''
+          SELECT COUNT(DISTINCT aa.$columnArtistName)
+          FROM $aggregateSongArtistsTable aa
+          WHERE ${baseWhereClause.sql}
+          ''', baseWhereClause.args),
+      );
+      if (totalCount == 0) {
+        if (_aggregateIndexGeneration == queryGeneration) {
+          _artistPageCursors.remove(cursorKey);
+        }
+        return ArtistPage(
+          artists: const <Artist>[],
+          totalCount: 0,
+          pageIndex: normalizedPageIndex,
+          pageSize: normalizedPageSize,
+        );
+      }
+    }
+
+    final List<Map<String, Object?>> rows;
+    if (useKeyset) {
+      rows = await db.rawQuery(
+        '''
+        SELECT
+          aa.$columnArtistName,
+          aa.$columnArtistNameLower,
+          COUNT(DISTINCT aa.$columnAggregateSongId) AS song_count
         FROM $aggregateSongArtistsTable aa
         WHERE ${baseWhereClause.sql}
-        ''', baseWhereClause.args),
-    );
-    if (totalCount == 0) {
+          AND (
+            aa.$columnArtistName COLLATE NOCASE > ?
+            OR (
+              aa.$columnArtistName COLLATE NOCASE = ?
+              AND aa.$columnArtistName > ?
+            )
+          )
+        GROUP BY aa.$columnArtistName
+        ORDER BY aa.$columnArtistName COLLATE NOCASE ASC,
+                 aa.$columnArtistName ASC
+        LIMIT ?
+        ''',
+        <Object?>[
+          ...baseWhereClause.args,
+          cachedCursor.lastArtistName,
+          cachedCursor.lastArtistName,
+          cachedCursor.lastArtistName,
+          normalizedPageSize,
+        ],
+      );
+    } else if (normalizedPageIndex == 0) {
+      rows = await db.rawQuery(
+        '''
+        SELECT
+          aa.$columnArtistName,
+          aa.$columnArtistNameLower,
+          COUNT(DISTINCT aa.$columnAggregateSongId) AS song_count
+        FROM $aggregateSongArtistsTable aa
+        WHERE ${baseWhereClause.sql}
+        GROUP BY aa.$columnArtistName
+        ORDER BY aa.$columnArtistName COLLATE NOCASE ASC,
+                 aa.$columnArtistName ASC
+        LIMIT ?
+        ''',
+        <Object?>[...baseWhereClause.args, normalizedPageSize],
+      );
+    } else {
+      rows = await db.rawQuery(
+        '''
+        SELECT
+          aa.$columnArtistName,
+          aa.$columnArtistNameLower,
+          COUNT(DISTINCT aa.$columnAggregateSongId) AS song_count
+        FROM $aggregateSongArtistsTable aa
+        WHERE ${baseWhereClause.sql}
+        GROUP BY aa.$columnArtistName
+        ORDER BY aa.$columnArtistName COLLATE NOCASE ASC,
+                 aa.$columnArtistName ASC
+        LIMIT ? OFFSET ?
+        ''',
+        <Object?>[
+          ...baseWhereClause.args,
+          normalizedPageSize,
+          normalizedPageIndex * normalizedPageSize,
+        ],
+      );
+    }
+
+    if (rows.isEmpty) {
       return ArtistPage(
         artists: const <Artist>[],
-        totalCount: 0,
+        totalCount: totalCount,
         pageIndex: normalizedPageIndex,
         pageSize: normalizedPageSize,
       );
     }
 
-    final List<Map<String, Object?>> rows = await db.rawQuery(
-      '''
-      SELECT
-        aa.$columnArtistName,
-        aa.$columnArtistNameLower,
-        COUNT(DISTINCT aa.$columnAggregateSongId) AS song_count
-      FROM $aggregateSongArtistsTable aa
-      WHERE ${baseWhereClause.sql}
-      GROUP BY aa.$columnArtistName
-      ORDER BY aa.$columnArtistName COLLATE NOCASE ASC
-      LIMIT ? OFFSET ?
-      ''',
-      <Object?>[
-        ...baseWhereClause.args,
-        normalizedPageSize,
-        normalizedPageIndex * normalizedPageSize,
-      ],
-    );
+    if (_aggregateIndexGeneration == queryGeneration) {
+      final Object? lastArtistName = rows.last[columnArtistName];
+      if (lastArtistName is String) {
+        _putLruEntry(
+          _artistPageCursors,
+          cursorKey,
+          _ArtistPageCursor(
+            totalCount: totalCount,
+            pageIndex: normalizedPageIndex,
+            lastArtistName: lastArtistName,
+          ),
+        );
+      }
+    }
+
     return ArtistPage(
       artists: rows.map(_mapArtistRow).toList(growable: false),
       totalCount: totalCount,
@@ -1613,11 +1847,51 @@ class MediaIndexStore {
     });
   }
 
+  void _invalidateAggregateIndex() {
+    _aggregateIndexGeneration += 1;
+    _aggregateIndexVerified = false;
+    _clearPageCursorCaches();
+  }
+
+  void _clearPageCursorCaches() {
+    _songPageCursors.clear();
+    _artistPageCursors.clear();
+  }
+
+  static String _normalizeCursorLocalRootId({
+    required String? activeLocalRootId,
+    required bool localOnly,
+  }) {
+    if (localOnly) {
+      return activeLocalRootId ?? '';
+    }
+    if (activeLocalRootId == null || activeLocalRootId.trim().isEmpty) {
+      return '';
+    }
+    return activeLocalRootId;
+  }
+
+  static V? _getLruEntry<K, V>(Map<K, V> cache, K key) {
+    final V? value = cache.remove(key);
+    if (value != null) {
+      cache[key] = value;
+    }
+    return value;
+  }
+
+  static void _putLruEntry<K, V>(Map<K, V> cache, K key, V value) {
+    cache.remove(key);
+    while (cache.length >= _maxPageCursorCacheEntries) {
+      cache.remove(cache.keys.first);
+    }
+    cache[key] = value;
+  }
+
   Future<void> _verifyAndRepairAggregateIndex() async {
     final int generation = _aggregateIndexGeneration;
     final Database db = await database;
     await _ensureSchema(db);
-    await db.transaction((Transaction txn) async {
+    final bool didRepair = await db.transaction((Transaction txn) async {
       final List<Map<String, Object?>> missingLinkRows = await txn.query(
         sourceSongItemsTable,
         columns: <String>[
@@ -1770,8 +2044,15 @@ class MediaIndexStore {
       }
 
       await _refreshAggregateEntries(txn, aggregateIdsToRefresh);
+      return aggregateIdsToRefresh.isNotEmpty;
     });
+    if (didRepair) {
+      _clearPageCursorCaches();
+    }
     if (_aggregateIndexGeneration == generation) {
+      if (didRepair) {
+        _aggregateIndexGeneration += 1;
+      }
       _aggregateIndexVerified = true;
     }
   }
@@ -1872,4 +2153,91 @@ class _SqlClause {
 
   final String sql;
   final List<Object?> args;
+}
+
+class _SongPageCursorKey {
+  const _SongPageCursorKey({
+    required this.activeLocalRootId,
+    required this.localOnly,
+    required this.language,
+    required this.artist,
+    required this.pageSize,
+  });
+
+  final String activeLocalRootId;
+  final bool localOnly;
+  final String language;
+  final String artist;
+  final int pageSize;
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        other is _SongPageCursorKey &&
+            activeLocalRootId == other.activeLocalRootId &&
+            localOnly == other.localOnly &&
+            language == other.language &&
+            artist == other.artist &&
+            pageSize == other.pageSize;
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(activeLocalRootId, localOnly, language, artist, pageSize);
+}
+
+class _SongPageCursor {
+  const _SongPageCursor({
+    required this.totalCount,
+    required this.pageIndex,
+    required this.lastTitle,
+    required this.lastArtist,
+    required this.lastAggregateSongId,
+  });
+
+  final int totalCount;
+  final int pageIndex;
+  final String lastTitle;
+  final String lastArtist;
+  final String lastAggregateSongId;
+}
+
+class _ArtistPageCursorKey {
+  const _ArtistPageCursorKey({
+    required this.activeLocalRootId,
+    required this.localOnly,
+    required this.language,
+    required this.pageSize,
+  });
+
+  final String activeLocalRootId;
+  final bool localOnly;
+  final String language;
+  final int pageSize;
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        other is _ArtistPageCursorKey &&
+            activeLocalRootId == other.activeLocalRootId &&
+            localOnly == other.localOnly &&
+            language == other.language &&
+            pageSize == other.pageSize;
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(activeLocalRootId, localOnly, language, pageSize);
+}
+
+class _ArtistPageCursor {
+  const _ArtistPageCursor({
+    required this.totalCount,
+    required this.pageIndex,
+    required this.lastArtistName,
+  });
+
+  final int totalCount;
+  final int pageIndex;
+  final String lastArtistName;
 }

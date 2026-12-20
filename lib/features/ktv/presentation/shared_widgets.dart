@@ -52,10 +52,38 @@ class PlayerProgressTrack extends StatefulWidget {
   State<PlayerProgressTrack> createState() => _PlayerProgressTrackState();
 }
 
+Listenable _mergeDistinctListenables(Listenable first, Listenable second) {
+  if (identical(first, second)) {
+    return first;
+  }
+  return Listenable.merge(<Listenable>[first, second]);
+}
+
 class _PlayerProgressTrackState extends State<PlayerProgressTrack> {
+  late Listenable _progressListenable;
   double? _previewProgress;
   bool _isDragging = false;
   int _interactionId = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _progressListenable = _mergeDistinctListenables(
+      widget.controller,
+      widget.controller.playbackProgressListenable,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant PlayerProgressTrack oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      _progressListenable = _mergeDistinctListenables(
+        widget.controller,
+        widget.controller.playbackProgressListenable,
+      );
+    }
+  }
 
   void _handlePreviewStart(double progress) {
     _interactionId += 1;
@@ -89,7 +117,7 @@ class _PlayerProgressTrackState extends State<PlayerProgressTrack> {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: widget.controller,
+      animation: _progressListenable,
       builder: (BuildContext context, Widget? child) {
         final bool hasMedia =
             widget.controller.hasMedia &&
@@ -195,6 +223,7 @@ class PreviewViewportHost extends StatefulWidget {
 class _PreviewViewportHostState extends State<PreviewViewportHost> {
   static const double _nonFullscreenProgressControlHeight = 28;
 
+  late Listenable _fullscreenControlsListenable;
   bool _showControls = false;
   bool _canToggleControls = false;
   double? _previewProgress;
@@ -204,6 +233,10 @@ class _PreviewViewportHostState extends State<PreviewViewportHost> {
   @override
   void initState() {
     super.initState();
+    _fullscreenControlsListenable = _mergeDistinctListenables(
+      widget.controller,
+      widget.controller.playbackProgressListenable,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _canToggleControls = true;
     });
@@ -212,6 +245,12 @@ class _PreviewViewportHostState extends State<PreviewViewportHost> {
   @override
   void didUpdateWidget(covariant PreviewViewportHost oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      _fullscreenControlsListenable = _mergeDistinctListenables(
+        widget.controller,
+        widget.controller.playbackProgressListenable,
+      );
+    }
     if (!widget.isFullscreen && _showControls) {
       setState(() => _showControls = false);
     }
@@ -318,6 +357,9 @@ class _PreviewViewportHostState extends State<PreviewViewportHost> {
         : const BorderRadius.all(Radius.circular(14));
     final bool isWindows =
         !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+    final bool isAndroid =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final bool shouldClipPreview = !widget.isFullscreen && !isAndroid;
     // Native Windows video is above Flutter's scene. Keep controls outside its
     // HWND bounds, including while fullscreen controls are temporarily hidden.
     final EdgeInsets videoInsets = isWindows
@@ -331,287 +373,279 @@ class _PreviewViewportHostState extends State<PreviewViewportHost> {
           )
         : EdgeInsets.zero;
 
+    final Widget content = Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        ColoredBox(
+          color: Colors.black,
+          child: Padding(padding: videoInsets, child: widget.previewSurface),
+        ),
+        if (!widget.isFullscreen) ...<Widget>[
+          Positioned.fill(
+            child: Material(
+              color: Colors.transparent,
+              child: GestureDetector(
+                key: const ValueKey<String>('preview-tap-target'),
+                behavior: HitTestBehavior.opaque,
+                onTap: _handlePreviewTap,
+                onHorizontalDragStart: _handleScrubStart,
+                onHorizontalDragUpdate: _handleScrubUpdate,
+                onHorizontalDragEnd: (_) => _handleScrubComplete(),
+                onHorizontalDragCancel: _handleScrubCancel,
+                child: const SizedBox.expand(),
+              ),
+            ),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: PlayerProgressTrack(
+              controller: widget.controller,
+              previewProgress: _previewProgress,
+              thickness: isWindows ? 4 : 2,
+              thumbRadius: isWindows ? 5 : 0,
+              barHeight: _nonFullscreenProgressControlHeight,
+              trackShape: isWindows
+                  ? const RoundedRectSliderTrackShape()
+                  : const _BottomAlignedSliderTrackShape(),
+              activeTrackColor: isWindows
+                  ? const Color(0xFFFF4D8D)
+                  : const Color(0x73FF9DBD),
+              inactiveTrackColor: isWindows
+                  ? const Color(0xFF757575)
+                  : Colors.transparent,
+              disabledInactiveTrackColor: Colors.transparent,
+              overlayColor: const Color(0x0DFF9DBD),
+            ),
+          ),
+        ] else ...<Widget>[
+          Positioned.fill(
+            child: GestureDetector(
+              key: const ValueKey<String>('fullscreen-preview-gesture-target'),
+              behavior: HitTestBehavior.opaque,
+              onTap: _handleFullscreenTap,
+              onHorizontalDragStart: _handleScrubStart,
+              onHorizontalDragUpdate: _handleScrubUpdate,
+              onHorizontalDragEnd: (_) => _handleScrubComplete(),
+              onHorizontalDragCancel: _handleScrubCancel,
+            ),
+          ),
+          Positioned.fill(
+            child: IgnorePointer(
+              ignoring: !_showControls,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 160),
+                transitionBuilder:
+                    (Widget child, Animation<double> animation) =>
+                        FadeTransition(opacity: animation, child: child),
+                child: _showControls
+                    ? SafeArea(
+                        child: AnimatedBuilder(
+                          key: const ValueKey<String>(
+                            'fullscreen-preview-controls',
+                          ),
+                          animation: _fullscreenControlsListenable,
+                          builder: (BuildContext context, Widget? child) {
+                            final bool hasMedia =
+                                widget.controller.hasMedia &&
+                                widget.controller.playbackDuration >
+                                    Duration.zero;
+                            return Column(
+                              children: <Widget>[
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    14,
+                                    10,
+                                    14,
+                                    0,
+                                  ),
+                                  child: SingleChildScrollView(
+                                    scrollDirection: Axis.horizontal,
+                                    child: Row(
+                                      children: <Widget>[
+                                        FullscreenToolbarButton(
+                                          label: context.l10n.backToSongbook,
+                                          icon: Icons.arrow_back_rounded,
+                                          onPressed: _handleBackToSongBook,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        FullscreenToolbarButton(
+                                          label:
+                                              widget
+                                                      .controller
+                                                      .audioOutputMode ==
+                                                  AudioOutputMode.accompaniment
+                                              ? context.l10n.originalVocal
+                                              : context.l10n.accompaniment,
+                                          icon: Icons.mic_rounded,
+                                          onPressed: widget.controller.hasMedia
+                                              ? widget.onToggleAudioMode
+                                              : null,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        FullscreenToolbarButton(
+                                          label: context.l10n.pitchDown,
+                                          icon: Icons.remove_rounded,
+                                          onPressed:
+                                              widget.controller.hasMedia &&
+                                                  widget
+                                                          .controller
+                                                          .pitchShiftSemitones >
+                                                      PlayerController
+                                                          .minPitchShiftSemitones
+                                              ? () => widget.controller
+                                                    .shiftPitchBy(-1)
+                                              : null,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        FullscreenToolbarButton(
+                                          label: context.pitchShiftLabel(
+                                            widget
+                                                .controller
+                                                .pitchShiftSemitones,
+                                          ),
+                                          icon: Icons.music_note_rounded,
+                                          onPressed: widget.controller.hasMedia
+                                              ? widget
+                                                    .controller
+                                                    .resetPitchShift
+                                              : null,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        FullscreenToolbarButton(
+                                          label: context.l10n.pitchUp,
+                                          icon: Icons.add_rounded,
+                                          onPressed:
+                                              widget.controller.hasMedia &&
+                                                  widget
+                                                          .controller
+                                                          .pitchShiftSemitones <
+                                                      PlayerController
+                                                          .maxPitchShiftSemitones
+                                              ? () => widget.controller
+                                                    .shiftPitchBy(1)
+                                              : null,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        FullscreenToolbarButton(
+                                          label: widget.controller.isPlaying
+                                              ? context.l10n.pause
+                                              : context.l10n.play,
+                                          icon: widget.controller.isPlaying
+                                              ? Icons.pause_rounded
+                                              : Icons.play_arrow_rounded,
+                                          onPressed: hasMedia
+                                              ? widget.onTogglePlayback
+                                              : null,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        FullscreenToolbarButton(
+                                          label: context.l10n.replay,
+                                          icon: Icons.replay_rounded,
+                                          onPressed: hasMedia
+                                              ? widget.onRestartPlayback
+                                              : null,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        FullscreenToolbarButton(
+                                          label: context.l10n.skip,
+                                          icon: Icons.skip_next_rounded,
+                                          onPressed: hasMedia
+                                              ? widget.onSkipSong
+                                              : null,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                const Spacer(),
+                                Container(
+                                  margin: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                  padding: const EdgeInsets.fromLTRB(
+                                    8,
+                                    8,
+                                    8,
+                                    10,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    gradient: const LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: <Color>[
+                                        Color(0x30000000),
+                                        Color(0xA0000000),
+                                      ],
+                                    ),
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      PlayerProgressTrack(
+                                        controller: widget.controller,
+                                        previewProgress: _previewProgress,
+                                        thickness: 4,
+                                        barHeight: isWindows ? 32 : 18,
+                                        thumbRadius: isWindows ? 5 : 0,
+                                      ),
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 2),
+                                        child: Row(
+                                          children: <Widget>[
+                                            Text(
+                                              formatPlaybackDuration(
+                                                _displayedPosition,
+                                              ),
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w500,
+                                                color: Color(0xD6FFFFFF),
+                                              ),
+                                            ),
+                                            const Spacer(),
+                                            Text(
+                                              formatPlaybackDuration(
+                                                widget
+                                                    .controller
+                                                    .playbackDuration,
+                                              ),
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w500,
+                                                color: Color(0xB8FFFFFF),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+
     return Positioned(
       left: widget.rect.left,
       top: widget.rect.top,
       width: widget.rect.width,
       height: widget.rect.height,
-      child: ClipRRect(
-        borderRadius: borderRadius,
-        child: Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            ColoredBox(
-              color: Colors.black,
-              child: Padding(
-                padding: videoInsets,
-                child: widget.previewSurface,
-              ),
-            ),
-            if (!widget.isFullscreen) ...<Widget>[
-              Positioned.fill(
-                child: Material(
-                  color: Colors.transparent,
-                  child: GestureDetector(
-                    key: const ValueKey<String>('preview-tap-target'),
-                    behavior: HitTestBehavior.opaque,
-                    onTap: _handlePreviewTap,
-                    onHorizontalDragStart: _handleScrubStart,
-                    onHorizontalDragUpdate: _handleScrubUpdate,
-                    onHorizontalDragEnd: (_) => _handleScrubComplete(),
-                    onHorizontalDragCancel: _handleScrubCancel,
-                    child: const SizedBox.expand(),
-                  ),
-                ),
-              ),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: PlayerProgressTrack(
-                  controller: widget.controller,
-                  previewProgress: _previewProgress,
-                  thickness: isWindows ? 4 : 2,
-                  thumbRadius: isWindows ? 5 : 0,
-                  barHeight: _nonFullscreenProgressControlHeight,
-                  trackShape: isWindows
-                      ? const RoundedRectSliderTrackShape()
-                      : const _BottomAlignedSliderTrackShape(),
-                  activeTrackColor: isWindows
-                      ? const Color(0xFFFF4D8D)
-                      : const Color(0x73FF9DBD),
-                  inactiveTrackColor: isWindows
-                      ? const Color(0xFF757575)
-                      : Colors.transparent,
-                  disabledInactiveTrackColor: Colors.transparent,
-                  overlayColor: const Color(0x0DFF9DBD),
-                ),
-              ),
-            ] else ...<Widget>[
-              Positioned.fill(
-                child: GestureDetector(
-                  key: const ValueKey<String>(
-                    'fullscreen-preview-gesture-target',
-                  ),
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _handleFullscreenTap,
-                  onHorizontalDragStart: _handleScrubStart,
-                  onHorizontalDragUpdate: _handleScrubUpdate,
-                  onHorizontalDragEnd: (_) => _handleScrubComplete(),
-                  onHorizontalDragCancel: _handleScrubCancel,
-                ),
-              ),
-              Positioned.fill(
-                child: IgnorePointer(
-                  ignoring: !_showControls,
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 160),
-                    transitionBuilder:
-                        (Widget child, Animation<double> animation) =>
-                            FadeTransition(opacity: animation, child: child),
-                    child: _showControls
-                        ? SafeArea(
-                            child: AnimatedBuilder(
-                              key: const ValueKey<String>(
-                                'fullscreen-preview-controls',
-                              ),
-                              animation: widget.controller,
-                              builder: (BuildContext context, Widget? child) {
-                                final bool hasMedia =
-                                    widget.controller.hasMedia &&
-                                    widget.controller.playbackDuration >
-                                        Duration.zero;
-                                return Column(
-                                  children: <Widget>[
-                                    Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        14,
-                                        10,
-                                        14,
-                                        0,
-                                      ),
-                                      child: SingleChildScrollView(
-                                        scrollDirection: Axis.horizontal,
-                                        child: Row(
-                                          children: <Widget>[
-                                            FullscreenToolbarButton(
-                                              label:
-                                                  context.l10n.backToSongbook,
-                                              icon: Icons.arrow_back_rounded,
-                                              onPressed: _handleBackToSongBook,
-                                            ),
-                                            const SizedBox(width: 8),
-                                            FullscreenToolbarButton(
-                                              label:
-                                                  widget
-                                                          .controller
-                                                          .audioOutputMode ==
-                                                      AudioOutputMode
-                                                          .accompaniment
-                                                  ? context.l10n.originalVocal
-                                                  : context.l10n.accompaniment,
-                                              icon: Icons.mic_rounded,
-                                              onPressed:
-                                                  widget.controller.hasMedia
-                                                  ? widget.onToggleAudioMode
-                                                  : null,
-                                            ),
-                                            const SizedBox(width: 8),
-                                            FullscreenToolbarButton(
-                                              label: context.l10n.pitchDown,
-                                              icon: Icons.remove_rounded,
-                                              onPressed:
-                                                  widget.controller.hasMedia &&
-                                                      widget
-                                                              .controller
-                                                              .pitchShiftSemitones >
-                                                          PlayerController
-                                                              .minPitchShiftSemitones
-                                                  ? () => widget.controller
-                                                        .shiftPitchBy(-1)
-                                                  : null,
-                                            ),
-                                            const SizedBox(width: 8),
-                                            FullscreenToolbarButton(
-                                              label: context.pitchShiftLabel(
-                                                widget
-                                                    .controller
-                                                    .pitchShiftSemitones,
-                                              ),
-                                              icon: Icons.music_note_rounded,
-                                              onPressed:
-                                                  widget.controller.hasMedia
-                                                  ? widget
-                                                        .controller
-                                                        .resetPitchShift
-                                                  : null,
-                                            ),
-                                            const SizedBox(width: 8),
-                                            FullscreenToolbarButton(
-                                              label: context.l10n.pitchUp,
-                                              icon: Icons.add_rounded,
-                                              onPressed:
-                                                  widget.controller.hasMedia &&
-                                                      widget
-                                                              .controller
-                                                              .pitchShiftSemitones <
-                                                          PlayerController
-                                                              .maxPitchShiftSemitones
-                                                  ? () => widget.controller
-                                                        .shiftPitchBy(1)
-                                                  : null,
-                                            ),
-                                            const SizedBox(width: 8),
-                                            FullscreenToolbarButton(
-                                              label: widget.controller.isPlaying
-                                                  ? context.l10n.pause
-                                                  : context.l10n.play,
-                                              icon: widget.controller.isPlaying
-                                                  ? Icons.pause_rounded
-                                                  : Icons.play_arrow_rounded,
-                                              onPressed: hasMedia
-                                                  ? widget.onTogglePlayback
-                                                  : null,
-                                            ),
-                                            const SizedBox(width: 8),
-                                            FullscreenToolbarButton(
-                                              label: context.l10n.replay,
-                                              icon: Icons.replay_rounded,
-                                              onPressed: hasMedia
-                                                  ? widget.onRestartPlayback
-                                                  : null,
-                                            ),
-                                            const SizedBox(width: 8),
-                                            FullscreenToolbarButton(
-                                              label: context.l10n.skip,
-                                              icon: Icons.skip_next_rounded,
-                                              onPressed: hasMedia
-                                                  ? widget.onSkipSong
-                                                  : null,
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                    const Spacer(),
-                                    Container(
-                                      margin: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                      ),
-                                      padding: const EdgeInsets.fromLTRB(
-                                        8,
-                                        8,
-                                        8,
-                                        10,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        gradient: const LinearGradient(
-                                          begin: Alignment.topCenter,
-                                          end: Alignment.bottomCenter,
-                                          colors: <Color>[
-                                            Color(0x30000000),
-                                            Color(0xA0000000),
-                                          ],
-                                        ),
-                                        borderRadius: BorderRadius.circular(14),
-                                      ),
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: <Widget>[
-                                          PlayerProgressTrack(
-                                            controller: widget.controller,
-                                            previewProgress: _previewProgress,
-                                            thickness: 4,
-                                            barHeight: isWindows ? 32 : 18,
-                                            thumbRadius: isWindows ? 5 : 0,
-                                          ),
-                                          Padding(
-                                            padding: const EdgeInsets.only(
-                                              top: 2,
-                                            ),
-                                            child: Row(
-                                              children: <Widget>[
-                                                Text(
-                                                  formatPlaybackDuration(
-                                                    _displayedPosition,
-                                                  ),
-                                                  style: const TextStyle(
-                                                    fontSize: 11,
-                                                    fontWeight: FontWeight.w500,
-                                                    color: Color(0xD6FFFFFF),
-                                                  ),
-                                                ),
-                                                const Spacer(),
-                                                Text(
-                                                  formatPlaybackDuration(
-                                                    widget
-                                                        .controller
-                                                        .playbackDuration,
-                                                  ),
-                                                  style: const TextStyle(
-                                                    fontSize: 11,
-                                                    fontWeight: FontWeight.w500,
-                                                    color: Color(0xB8FFFFFF),
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                );
-                              },
-                            ),
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
+      child: RepaintBoundary(
+        child: shouldClipPreview
+            ? ClipRRect(borderRadius: borderRadius, child: content)
+            : content,
       ),
     );
   }
@@ -704,31 +738,33 @@ class KtvAtmosphereBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return IgnorePointer(
-      child: Stack(
-        fit: StackFit.expand,
-        children: const <Widget>[
-          Positioned(
-            left: -80,
-            top: -120,
-            child: _GlowOrb(size: 260, color: Color(0xFFAA4DFF)),
-          ),
-          Positioned(
-            right: -60,
-            top: 80,
-            child: _GlowOrb(size: 220, color: Color(0xFFFF5A7A)),
-          ),
-          Positioned(
-            left: 120,
-            bottom: -100,
-            child: _GlowOrb(size: 240, color: Color(0xFF3E7BFF)),
-          ),
-          Positioned(
-            right: 80,
-            bottom: 120,
-            child: _GlowOrb(size: 180, color: Color(0xFFFFB245)),
-          ),
-        ],
+    return const IgnorePointer(
+      child: RepaintBoundary(
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            Positioned(
+              left: -80,
+              top: -120,
+              child: _GlowOrb(size: 260, color: Color(0xFFAA4DFF)),
+            ),
+            Positioned(
+              right: -60,
+              top: 80,
+              child: _GlowOrb(size: 220, color: Color(0xFFFF5A7A)),
+            ),
+            Positioned(
+              left: 120,
+              bottom: -100,
+              child: _GlowOrb(size: 240, color: Color(0xFF3E7BFF)),
+            ),
+            Positioned(
+              right: 80,
+              bottom: 120,
+              child: _GlowOrb(size: 180, color: Color(0xFFFFB245)),
+            ),
+          ],
+        ),
       ),
     );
   }

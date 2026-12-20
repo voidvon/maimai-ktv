@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:ktv2/ktv2.dart';
@@ -69,6 +71,7 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
     super.initState();
     _scrollController = ScrollController(keepScrollOffset: false)
       ..addListener(_handleScroll);
+    _scheduleFillViewportCheck();
   }
 
   @override
@@ -88,6 +91,16 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
         oldLibrary.pageIndex != nextLibrary.pageIndex ||
         oldLibrary.loadMoreErrorMessage != nextLibrary.loadMoreErrorMessage) {
       _isLoadMoreRequestPending = false;
+    }
+    final bool paginationStateChanged =
+        oldLibrary.songs.length != nextLibrary.songs.length ||
+        oldLibrary.artists.length != nextLibrary.artists.length ||
+        oldLibrary.hasMore != nextLibrary.hasMore ||
+        oldLibrary.isLoadingPage != nextLibrary.isLoadingPage ||
+        oldLibrary.isScanning != nextLibrary.isScanning ||
+        oldLibrary.loadMoreErrorMessage != nextLibrary.loadMoreErrorMessage;
+    if (contentChanged || paginationStateChanged) {
+      _scheduleFillViewportCheck();
     }
   }
 
@@ -185,6 +198,36 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
     return fittedColumns.clamp(3, 8);
   }
 
+  double _resolveArtistAvatarSize({
+    required double tileWidth,
+    required double tileHeight,
+    required bool compact,
+  }) {
+    final double horizontalPadding = compact ? 2 : 6;
+    final double verticalPadding = compact ? 1 : 4;
+    final double availableWidth = math.max(
+      0,
+      tileWidth - (horizontalPadding * 2),
+    );
+    final double nameFontSize = compact ? 12 : 13;
+    final double nameGap = compact ? 6 : 10;
+    final double nameHeight = nameFontSize * 1.12;
+    final double availableAvatarHeight = math.max(
+      0,
+      tileHeight - (verticalPadding * 2) - nameGap - nameHeight,
+    );
+    return math.min(
+      (availableWidth * 0.66).clamp(
+        compact ? 24.0 : 30.0,
+        compact ? 42.0 : 52.0,
+      ),
+      (availableAvatarHeight * 0.72).clamp(
+        compact ? 24.0 : 30.0,
+        compact ? 42.0 : 52.0,
+      ),
+    );
+  }
+
   int _resolveCompactViewportRows(
     MediaQueryData media, {
     required bool isLandscape,
@@ -227,6 +270,13 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
         _navigation.songBookMode == SongBookMode.artists &&
         _navigation.selectedArtist == null;
     final Set<String> favoriteSongIds = _library.favoriteSongIds;
+    final Song? currentSong =
+        widget.controller.hasMedia && _playback.queuedSongs.isNotEmpty
+        ? _playback.queuedSongs.first
+        : null;
+    final Set<Song> queuedSongSet = isQueueRoute
+        ? const <Song>{}
+        : _playback.queuedSongs.toSet();
     final int compactViewportRows = _resolveCompactViewportRows(
       media,
       isLandscape: isLandscape,
@@ -343,6 +393,8 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
                   isFavoritesMode: isFavoritesMode,
                   isFrequentMode: isFrequentMode,
                   favoriteSongIds: favoriteSongIds,
+                  currentSong: currentSong,
+                  queuedSongSet: queuedSongSet,
                   filteredQueueEntries: filteredQueueEntries,
                   tileHeight: tileHeight,
                 );
@@ -361,6 +413,8 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
                   isFavoritesMode: isFavoritesMode,
                   isFrequentMode: isFrequentMode,
                   favoriteSongIds: favoriteSongIds,
+                  currentSong: currentSong,
+                  queuedSongSet: queuedSongSet,
                   filteredQueueEntries: filteredQueueEntries,
                   tileHeight: tileHeight,
                 );
@@ -379,12 +433,15 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
     required bool isFavoritesMode,
     required bool isFrequentMode,
     required Set<String> favoriteSongIds,
+    required Song? currentSong,
+    required Set<Song> queuedSongSet,
     required List<QueuedSongEntry> filteredQueueEntries,
     required double tileHeight,
   }) {
     final int crossAxisCount = isArtistOverview
         ? _resolveArtistCrossAxisCountForWidth(availableWidth)
         : _resolveCrossAxisCountForWidth(availableWidth);
+    final bool useCompactSongTile = tileHeight < 42;
     if (isQueueRoute) {
       if (_playback.queuedSongs.isEmpty) {
         return EmptyContentCard(message: context.l10n.emptyQueue);
@@ -397,7 +454,11 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
         tileHeight: tileHeight,
         itemCount: filteredQueueEntries.length,
         itemBuilder: (BuildContext context, int index) {
-          return _buildQueueTile(context, filteredQueueEntries[index]);
+          return _buildQueueTile(
+            context,
+            filteredQueueEntries[index],
+            compact: useCompactSongTile,
+          );
         },
       );
     }
@@ -442,7 +503,18 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
       if (_library.artists.isEmpty) {
         return EmptyContentCard(message: context.l10n.noMatchingArtists);
       }
-      _scheduleFillViewportCheck();
+      final double artistTileWidth = math.max(
+        0,
+        (availableWidth - (_gridSpacing * (crossAxisCount - 1))) /
+            crossAxisCount,
+      );
+      final bool useCompactArtistLayout =
+          tileHeight < 88 || artistTileWidth < 128;
+      final double artistAvatarSize = _resolveArtistAvatarSize(
+        tileWidth: artistTileWidth,
+        tileHeight: tileHeight,
+        compact: useCompactArtistLayout,
+      );
       return _buildLazyGrid(
         crossAxisCount: crossAxisCount,
         tileHeight: tileHeight,
@@ -453,6 +525,8 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
           return ArtistTile(
             key: ValueKey<String>('library-artist-${artist.name}'),
             artist: artist,
+            compact: useCompactArtistLayout,
+            avatarSize: artistAvatarSize,
             onTap: () => _navigationCallbacks.onSelectArtist(artist.name),
           );
         },
@@ -460,7 +534,6 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
     }
     if (_library.songs.isEmpty) {
       if (_library.hasMore) {
-        _scheduleFillViewportCheck();
         return _buildLazyGrid(
           crossAxisCount: crossAxisCount,
           tileHeight: tileHeight,
@@ -480,7 +553,6 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
             : context.l10n.noArtistSongs,
       );
     }
-    _scheduleFillViewportCheck();
     return _buildLazyGrid(
       crossAxisCount: crossAxisCount,
       tileHeight: tileHeight,
@@ -491,6 +563,9 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
           context,
           _library.songs[index],
           favoriteSongIds: favoriteSongIds,
+          currentSong: currentSong,
+          queuedSongSet: queuedSongSet,
+          compact: useCompactSongTile,
         );
       },
     );
@@ -503,30 +578,35 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
     required Widget Function(BuildContext context, int index) itemBuilder,
     bool showLoadMoreFooter = false,
   }) {
-    return CustomScrollView(
-      controller: _scrollController,
-      scrollCacheExtent: ScrollCacheExtent.pixels(tileHeight * 3),
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      slivers: <Widget>[
-        SliverGrid(
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: crossAxisCount,
-            mainAxisSpacing: _gridSpacing,
-            crossAxisSpacing: _gridSpacing,
-            mainAxisExtent: tileHeight,
-          ),
-          delegate: SliverChildBuilderDelegate(
-            itemBuilder,
-            childCount: itemCount,
-            addAutomaticKeepAlives: false,
-          ),
+    return RepaintBoundary(
+      child: Material(
+        type: MaterialType.transparency,
+        child: CustomScrollView(
+          controller: _scrollController,
+          scrollCacheExtent: ScrollCacheExtent.pixels(tileHeight * 8),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          slivers: <Widget>[
+            SliverGrid(
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: crossAxisCount,
+                mainAxisSpacing: _gridSpacing,
+                crossAxisSpacing: _gridSpacing,
+                mainAxisExtent: tileHeight,
+              ),
+              delegate: SliverChildBuilderDelegate(
+                itemBuilder,
+                childCount: itemCount,
+                addAutomaticKeepAlives: false,
+              ),
+            ),
+            SliverToBoxAdapter(
+              child: showLoadMoreFooter
+                  ? _buildLoadMoreFooter()
+                  : const SizedBox(height: 12),
+            ),
+          ],
         ),
-        SliverToBoxAdapter(
-          child: showLoadMoreFooter
-              ? _buildLoadMoreFooter()
-              : const SizedBox(height: 12),
-        ),
-      ],
+      ),
     );
   }
 
@@ -562,14 +642,14 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
     BuildContext context,
     Song song, {
     required Set<String> favoriteSongIds,
+    required Song? currentSong,
+    required Set<Song> queuedSongSet,
+    required bool compact,
   }) {
     final DownloadTaskStatus? downloadTaskStatus = _library
         .downloadTaskStatusForSong(song);
-    final bool isCurrent =
-        widget.controller.hasMedia &&
-        _playback.queuedSongs.isNotEmpty &&
-        _playback.queuedSongs.first == song;
-    final bool isQueued = _playback.queuedSongs.contains(song);
+    final bool isCurrent = currentSong == song;
+    final bool isQueued = queuedSongSet.contains(song);
     final bool isFavorite = favoriteSongIds.contains(song.songId);
     final bool isDownloaded = _library.isSongDownloaded(song);
     final bool showCloudStatus =
@@ -598,6 +678,7 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
           ? '${song.artist} · $languageLabel · ${context.l10n.queued}'
           : '${song.artist} · $languageLabel',
       highlighted: isCurrent,
+      compact: compact,
       downloadProgress: hasDownloadTask ? downloadProgress : null,
       downloadProgressListenable: listenToLiveProgress
           ? _library.downloadProgressListenable
@@ -633,7 +714,11 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
     );
   }
 
-  Widget _buildQueueTile(BuildContext context, QueuedSongEntry entry) {
+  Widget _buildQueueTile(
+    BuildContext context,
+    QueuedSongEntry entry, {
+    required bool compact,
+  }) {
     final Song song = entry.song;
     final double? downloadProgress = _library.downloadProgressForSong(song);
     final bool listenToLiveProgress =
@@ -671,6 +756,7 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
       title: song.title,
       subtitle: '${song.artist} · $languageLabel · ${entry.subtitle}',
       highlighted: entry.isCurrent,
+      compact: compact,
       downloadProgress: downloadProgress,
       downloadProgressListenable: listenToLiveProgress
           ? _library.downloadProgressListenable

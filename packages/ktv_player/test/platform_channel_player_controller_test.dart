@@ -169,4 +169,107 @@ void main() {
 
     controller.dispose();
   });
+
+  test(
+    'progress events notify only playbackProgressListenable while discrete snapshots notify both',
+    () async {
+      final controller = _TestPlatformChannelPlayerController();
+      var controllerNotifications = 0;
+      var progressNotifications = 0;
+      controller.addListener(() => controllerNotifications++);
+      controller.playbackProgressListenable.addListener(
+        () => progressNotifications++,
+      );
+
+      Future<void> emitEvent(Map<String, Object?> event) async {
+        final ByteData envelope = const StandardMethodCodec()
+            .encodeSuccessEnvelope(event);
+        await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .handlePlatformMessage('ktv/native_player_events', envelope, null);
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      await controller.openMedia(
+        const MediaSource(path: '/tmp/demo.mp4', displayName: 'demo'),
+      );
+      expect(controllerNotifications, greaterThan(0));
+      expect(progressNotifications, equals(controllerNotifications));
+
+      controllerNotifications = 0;
+      progressNotifications = 0;
+
+      await emitEvent(<String, Object?>{
+        'eventKind': 'progress',
+        'playbackPositionMs': 300,
+        'playbackDurationMs': 10000,
+      });
+
+      expect(controllerNotifications, 0);
+      expect(progressNotifications, 1);
+      expect(controller.playbackPosition, const Duration(milliseconds: 300));
+      expect(controller.playbackDuration, const Duration(milliseconds: 10000));
+      expect(controller.playbackProgress, closeTo(0.03, 1e-6));
+
+      await emitEvent(<String, Object?>{
+        'eventKind': 'progress',
+        'playbackPositionMs': 300,
+        'playbackDurationMs': 10000,
+      });
+
+      expect(controllerNotifications, 0);
+      expect(progressNotifications, 1);
+
+      await emitEvent(<String, Object?>{
+        'isPlaying': true,
+        'isPlaybackCompleted': false,
+        'hasVideoOutput': true,
+        'playbackPositionMs': 600,
+        'playbackDurationMs': 10000,
+        'videoTrackCount': 1,
+        'audioTrackCount': 1,
+        'selectedAudioChannelCount': 2,
+      });
+
+      expect(controllerNotifications, 1);
+      expect(progressNotifications, 2);
+      expect(controller.isPlaying, isTrue);
+      expect(controller.playbackPosition, const Duration(milliseconds: 600));
+
+      controllerNotifications = 0;
+      progressNotifications = 0;
+
+      await emitEvent(<String, Object?>{
+        'isPlaying': false,
+        'isPlaybackCompleted': true,
+        'hasVideoOutput': true,
+        'playbackPositionMs': 10000,
+        'playbackDurationMs': 10000,
+        'videoTrackCount': 1,
+        'audioTrackCount': 1,
+        'selectedAudioChannelCount': 2,
+      });
+
+      expect(controllerNotifications, 1);
+      expect(progressNotifications, 1);
+      expect(controller.isPlaybackCompleted, isTrue);
+
+      controllerNotifications = 0;
+      progressNotifications = 0;
+
+      await controller.seekToProgress(0.5);
+      expect(controllerNotifications, 1);
+      expect(progressNotifications, 1);
+      expect(controller.playbackPosition, const Duration(milliseconds: 5000));
+
+      controllerNotifications = 0;
+      progressNotifications = 0;
+
+      await controller.clearMedia();
+      expect(controllerNotifications, 1);
+      expect(progressNotifications, 1);
+      expect(controller.hasMedia, isFalse);
+
+      controller.dispose();
+    },
+  );
 }

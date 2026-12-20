@@ -617,6 +617,488 @@ void main() {
       expect(otherArtistLeak.totalCount, 0);
     },
   );
+
+  test(
+    'sequential keyset pagination for aggregate songs matches full ordered result across mixed case, duplicates, localOnly, and jumps',
+    () async {
+      final List<SourceSongRecord> webdavSongs = <SourceSongRecord>[
+        _record(sourceSongId: 's-1', title: 'alpha', artist: 'Singer One'),
+        _record(sourceSongId: 's-2', title: 'Beta', artist: 'Singer Two'),
+        _record(sourceSongId: 's-3', title: 'aLpha', artist: 'artist b'),
+        _record(sourceSongId: 's-4', title: 'Alpha', artist: 'Artist A'),
+        _record(sourceSongId: 's-5', title: 'gamma', artist: 'Singer Three'),
+        _record(sourceSongId: 's-6', title: 'DELTA', artist: 'Singer Four'),
+        _record(sourceSongId: 's-7', title: 'beta', artist: 'artist c'),
+        _record(sourceSongId: 's-8', title: 'Same', artist: 'Artist B'),
+        _record(sourceSongId: 's-9', title: 'same', artist: 'Artist A'),
+        _record(sourceSongId: 's-10', title: 'SAME', artist: 'artist c'),
+      ];
+      await store.replaceSourceSongs(
+        sourceType: 'webdav',
+        sourceRootId: 'webdav:/ktv',
+        songs: webdavSongs,
+      );
+      await store.replaceSourceSongs(
+        sourceType: 'local',
+        sourceRootId: 'local:/active',
+        songs: <SourceSongRecord>[
+          _record(
+            sourceType: 'local',
+            sourceRootId: 'local:/active',
+            sourceSongId: 'l-1',
+            title: 'Local z',
+            artist: 'Local Artist',
+          ),
+          _record(
+            sourceType: 'local',
+            sourceRootId: 'local:/active',
+            sourceSongId: 'l-2',
+            title: 'local A',
+            artist: 'Local Artist',
+          ),
+          _record(
+            sourceType: 'local',
+            sourceRootId: 'local:/active',
+            sourceSongId: 'l-3',
+            title: 'Local b',
+            artist: 'Local Artist',
+          ),
+          _record(
+            sourceType: 'local',
+            sourceRootId: 'local:/active',
+            sourceSongId: 'l-4',
+            title: 'Local a',
+            artist: 'Another Local',
+          ),
+          _record(
+            sourceType: 'local',
+            sourceRootId: 'local:/active',
+            sourceSongId: 'l-5',
+            title: 'Local C',
+            artist: 'Local Artist',
+          ),
+        ],
+      );
+
+      // Insert duplicate (canonical_title, canonical_artist) rows whose
+      // aggregate_song_id values differ only in ASCII case to verify BINARY
+      // tie-breaking matches ORDER BY aggregate_song_id ASC.
+      final Database db = await store.database;
+      for (final ({String aggId, String sourceId}) dup
+          in <({String aggId, String sourceId})>[
+            (aggId: 'dup-a', sourceId: 'dup-src-a'),
+            (aggId: 'dup-B', sourceId: 'dup-src-b'),
+          ]) {
+        await db.insert(MediaIndexStore.sourceSongItemsTable, <String, Object?>{
+          MediaIndexStore.columnSourceType: 'webdav',
+          MediaIndexStore.columnSourceSongId: dup.sourceId,
+          MediaIndexStore.columnSourceRootId: 'webdav:/ktv',
+          MediaIndexStore.columnTitle: 'DupTitle',
+          MediaIndexStore.columnArtist: 'DupArtist',
+          MediaIndexStore.columnLanguagesJson: '["国语"]',
+          MediaIndexStore.columnTagsJson: '[]',
+          MediaIndexStore.columnSearchIndex: 'duptitle dupartist 国语',
+          MediaIndexStore.columnMediaLocator: '/ktv/${dup.sourceId}.mp4',
+          MediaIndexStore.columnFileFingerprint: 'fp-${dup.sourceId}',
+          MediaIndexStore.columnFileSize: 1,
+          MediaIndexStore.columnModifiedAt: 1,
+          MediaIndexStore.columnAvailabilityStatus: 'ready',
+          MediaIndexStore.columnRawPayloadJson: '{}',
+          MediaIndexStore.columnUpdatedAt: 1,
+        });
+        await db
+            .insert(MediaIndexStore.aggregateSongItemsTable, <String, Object?>{
+              MediaIndexStore.columnAggregateSongId: dup.aggId,
+              MediaIndexStore.columnCanonicalTitle: 'DupTitle',
+              MediaIndexStore.columnCanonicalArtist: 'DupArtist',
+              MediaIndexStore.columnLanguagesJson: '["国语"]',
+              MediaIndexStore.columnTagsJson: '[]',
+              MediaIndexStore.columnSearchIndex: 'duptitle dupartist 国语',
+              MediaIndexStore.columnPinyinInitials: 'dt da',
+              MediaIndexStore.columnPrimarySourceType: 'webdav',
+              MediaIndexStore.columnPrimarySourceSongId: dup.sourceId,
+              MediaIndexStore.columnUpdatedAt: 1,
+            });
+        await db
+            .insert(MediaIndexStore.aggregateSongLinksTable, <String, Object?>{
+              MediaIndexStore.columnAggregateSongId: dup.aggId,
+              MediaIndexStore.columnSourceType: 'webdav',
+              MediaIndexStore.columnSourceSongId: dup.sourceId,
+              MediaIndexStore.columnSourceRootId: 'webdav:/ktv',
+              MediaIndexStore.columnMatchScore: 1.0,
+              MediaIndexStore.columnIsPrimary: 1,
+              MediaIndexStore.columnLinkedAt: 1,
+            });
+        await db.insert(
+          MediaIndexStore.aggregateSongArtistsTable,
+          <String, Object?>{
+            MediaIndexStore.columnAggregateSongId: dup.aggId,
+            MediaIndexStore.columnArtistName: 'DupArtist',
+            MediaIndexStore.columnArtistNameLower: 'dupartist',
+            MediaIndexStore.columnArtistPinyinInitials: 'da',
+          },
+        );
+        await db.insert(
+          MediaIndexStore.aggregateSongLanguagesTable,
+          <String, Object?>{
+            MediaIndexStore.columnAggregateSongId: dup.aggId,
+            MediaIndexStore.columnLanguage: '国语',
+          },
+        );
+      }
+
+      final fullPage = await store.queryAggregateSongs(
+        pageIndex: 0,
+        pageSize: 100,
+        activeLocalRootId: 'local:/active',
+      );
+      final List<String> expectedIds = fullPage.songs
+          .map((song) => song.songId)
+          .toList(growable: false);
+      expect(fullPage.totalCount, expectedIds.length);
+      expect(
+        expectedIds.indexOf('dup-B'),
+        lessThan(expectedIds.indexOf('dup-a')),
+      );
+
+      final List<String> sequentialIds = <String>[];
+      const int pageSize = 2;
+      final int pageCount = (expectedIds.length / pageSize).ceil();
+      for (int pageIndex = 0; pageIndex <= pageCount; pageIndex++) {
+        final page = await store.queryAggregateSongs(
+          pageIndex: pageIndex,
+          pageSize: pageSize,
+          activeLocalRootId: 'local:/active',
+        );
+        expect(page.totalCount, expectedIds.length);
+        expect(page.pageIndex, pageIndex);
+        expect(page.pageSize, pageSize);
+        if (pageIndex == pageCount) {
+          expect(page.songs, isEmpty);
+        } else {
+          sequentialIds.addAll(page.songs.map((song) => song.songId));
+        }
+      }
+      expect(sequentialIds, expectedIds);
+
+      // Random/backwards jumps and switching pageSize fall back cleanly and
+      // resume keyset paging on the next sequential page.
+      final jumpTo3 = await store.queryAggregateSongs(
+        pageIndex: 3,
+        pageSize: pageSize,
+        activeLocalRootId: 'local:/active',
+      );
+      expect(
+        jumpTo3.songs.map((song) => song.songId),
+        expectedIds.sublist(6, 8),
+      );
+      final backTo1 = await store.queryAggregateSongs(
+        pageIndex: 1,
+        pageSize: pageSize,
+        activeLocalRootId: 'local:/active',
+      );
+      expect(
+        backTo1.songs.map((song) => song.songId),
+        expectedIds.sublist(2, 4),
+      );
+      final resumeAt2 = await store.queryAggregateSongs(
+        pageIndex: 2,
+        pageSize: pageSize,
+        activeLocalRootId: 'local:/active',
+      );
+      expect(
+        resumeAt2.songs.map((song) => song.songId),
+        expectedIds.sublist(4, 6),
+      );
+      final differentPageSize = await store.queryAggregateSongs(
+        pageIndex: 1,
+        pageSize: 3,
+        activeLocalRootId: 'local:/active',
+      );
+      expect(
+        differentPageSize.songs.map((song) => song.songId),
+        expectedIds.sublist(3, 6),
+      );
+      final backTo0 = await store.queryAggregateSongs(
+        pageIndex: 0,
+        pageSize: pageSize,
+        activeLocalRootId: 'local:/active',
+      );
+      expect(
+        backTo0.songs.map((song) => song.songId),
+        expectedIds.sublist(0, 2),
+      );
+
+      // localOnly sequential paging excludes cloud songs and matches full fetch.
+      final fullLocal = await store.queryAggregateSongs(
+        pageIndex: 0,
+        pageSize: 100,
+        activeLocalRootId: 'local:/active',
+        localOnly: true,
+      );
+      final List<String> expectedLocalIds = fullLocal.songs
+          .map((song) => song.songId)
+          .toList(growable: false);
+      expect(expectedLocalIds.length, 5);
+      final List<String> pagedLocalIds = <String>[];
+      for (int pageIndex = 0; pageIndex <= 3; pageIndex++) {
+        final page = await store.queryAggregateSongs(
+          pageIndex: pageIndex,
+          pageSize: 2,
+          activeLocalRootId: 'local:/active',
+          localOnly: true,
+        );
+        expect(page.totalCount, expectedLocalIds.length);
+        expect(page.songs.every((song) => song.sourceId == 'local'), isTrue);
+        pagedLocalIds.addAll(page.songs.map((song) => song.songId));
+      }
+      expect(pagedLocalIds, expectedLocalIds);
+    },
+  );
+
+  test(
+    'sequential keyset pagination for aggregate artists handles case variants deterministically',
+    () async {
+      await store.replaceSourceSongs(
+        sourceType: 'webdav',
+        sourceRootId: 'webdav:/ktv',
+        songs: <SourceSongRecord>[
+          _record(sourceSongId: 'a-1', title: 'S1', artist: 'abc'),
+          _record(sourceSongId: 'a-2', title: 'S2', artist: 'Abc'),
+          _record(sourceSongId: 'a-3', title: 'S3', artist: 'aBc'),
+          _record(sourceSongId: 'a-4', title: 'S4', artist: 'abc'),
+          _record(sourceSongId: 'a-5', title: 'S5', artist: 'Bcd'),
+          _record(sourceSongId: 'a-6', title: 'S6', artist: 'bcd'),
+          _record(sourceSongId: 'a-7', title: 'S7', artist: 'Zed'),
+          _record(sourceSongId: 'a-8', title: 'S8', artist: 'zed'),
+          _record(sourceSongId: 'a-9', title: 'S9', artist: '周杰伦'),
+          _record(sourceSongId: 'a-10', title: 'S10', artist: '王菲'),
+        ],
+      );
+
+      final fullArtists = await store.queryAggregateArtists(
+        pageIndex: 0,
+        pageSize: 100,
+      );
+      final List<String> expectedNames = fullArtists.artists
+          .map((artist) => artist.name)
+          .toList(growable: false);
+      expect(expectedNames, <String>[
+        'Abc',
+        'aBc',
+        'abc',
+        'Bcd',
+        'bcd',
+        'Zed',
+        'zed',
+        '周杰伦',
+        '王菲',
+      ]);
+      final Map<String, int> expectedCounts = <String, int>{
+        for (final artist in fullArtists.artists) artist.name: artist.songCount,
+      };
+      expect(expectedCounts['abc'], 2);
+      expect(expectedCounts['Abc'], 1);
+      expect(expectedCounts['aBc'], 1);
+
+      final List<String> sequentialNames = <String>[];
+      final Map<String, int> sequentialCounts = <String, int>{};
+      const int pageSize = 2;
+      final int pageCount = (expectedNames.length / pageSize).ceil();
+      for (int pageIndex = 0; pageIndex <= pageCount; pageIndex++) {
+        final page = await store.queryAggregateArtists(
+          pageIndex: pageIndex,
+          pageSize: pageSize,
+        );
+        expect(page.totalCount, expectedNames.length);
+        if (pageIndex == pageCount) {
+          expect(page.artists, isEmpty);
+        } else {
+          for (final artist in page.artists) {
+            sequentialNames.add(artist.name);
+            sequentialCounts[artist.name] = artist.songCount;
+          }
+        }
+      }
+      expect(sequentialNames, expectedNames);
+      expect(sequentialCounts, expectedCounts);
+
+      // Backwards jump then sequential resume.
+      final backTo1 = await store.queryAggregateArtists(
+        pageIndex: 1,
+        pageSize: pageSize,
+      );
+      expect(
+        backTo1.artists.map((artist) => artist.name),
+        expectedNames.sublist(2, 4),
+      );
+      final resumeAt2 = await store.queryAggregateArtists(
+        pageIndex: 2,
+        pageSize: pageSize,
+      );
+      expect(
+        resumeAt2.artists.map((artist) => artist.name),
+        expectedNames.sublist(4, 6),
+      );
+    },
+  );
+
+  test(
+    'cursor caches invalidate on replaceSourceSongs, clearSourceSongs, close, and stay accurate beyond cache bound',
+    () async {
+      final Directory tempDir = await Directory.systemTemp.createTemp(
+        'ktv_cursor_invalidation_test_',
+      );
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+      final String dbPath = path.join(tempDir.path, 'cursor_test.db');
+      final MediaIndexStore fileStore = MediaIndexStore(databasePath: dbPath);
+      addTearDown(fileStore.close);
+
+      await fileStore.replaceSourceSongs(
+        sourceType: 'webdav',
+        sourceRootId: 'webdav:/ktv',
+        songs: List<SourceSongRecord>.generate(
+          6,
+          (int i) => _record(
+            sourceSongId: 'init-$i',
+            title: 'Song ${i.toString().padLeft(2, '0')}',
+            artist: 'Artist ${i.toString().padLeft(2, '0')}',
+            languages: <String>['lang-$i'],
+          ),
+        ),
+      );
+
+      // Prime page 0 cursor caches for songs and artists.
+      final initSongsPage0 = await fileStore.queryAggregateSongs(
+        pageIndex: 0,
+        pageSize: 2,
+      );
+      final initArtistsPage0 = await fileStore.queryAggregateArtists(
+        pageIndex: 0,
+        pageSize: 2,
+      );
+      expect(initSongsPage0.totalCount, 6);
+      expect(initArtistsPage0.totalCount, 6);
+
+      // replaceSourceSongs must invalidate cached cursors/counts immediately.
+      await fileStore.replaceSourceSongs(
+        sourceType: 'webdav',
+        sourceRootId: 'webdav:/ktv',
+        songs: List<SourceSongRecord>.generate(
+          4,
+          (int i) => _record(
+            sourceSongId: 'next-$i',
+            title: 'New ${i.toString().padLeft(2, '0')}',
+            artist: 'Singer ${i.toString().padLeft(2, '0')}',
+          ),
+        ),
+      );
+      final afterReplaceSongsPage1 = await fileStore.queryAggregateSongs(
+        pageIndex: 1,
+        pageSize: 2,
+      );
+      final afterReplaceArtistsPage1 = await fileStore.queryAggregateArtists(
+        pageIndex: 1,
+        pageSize: 2,
+      );
+      expect(afterReplaceSongsPage1.totalCount, 4);
+      expect(afterReplaceSongsPage1.songs.map((song) => song.title), <String>[
+        'New 02',
+        'New 03',
+      ]);
+      expect(afterReplaceArtistsPage1.totalCount, 4);
+      expect(
+        afterReplaceArtistsPage1.artists.map((artist) => artist.name),
+        <String>['Singer 02', 'Singer 03'],
+      );
+
+      // Prime page 0 again, then clearSourceSongs must invalidate immediately.
+      await fileStore.queryAggregateSongs(pageIndex: 0, pageSize: 2);
+      await fileStore.queryAggregateArtists(pageIndex: 0, pageSize: 2);
+      await fileStore.clearSourceSongs(
+        sourceType: 'webdav',
+        sourceRootId: 'webdav:/ktv',
+      );
+      final afterClearSongsPage1 = await fileStore.queryAggregateSongs(
+        pageIndex: 1,
+        pageSize: 2,
+      );
+      final afterClearArtistsPage1 = await fileStore.queryAggregateArtists(
+        pageIndex: 1,
+        pageSize: 2,
+      );
+      expect(afterClearSongsPage1.totalCount, 0);
+      expect(afterClearSongsPage1.songs, isEmpty);
+      expect(afterClearArtistsPage1.totalCount, 0);
+      expect(afterClearArtistsPage1.artists, isEmpty);
+
+      // Query >16 distinct cursor keys to exercise bounded LRU eviction.
+      await fileStore.replaceSourceSongs(
+        sourceType: 'webdav',
+        sourceRootId: 'webdav:/ktv',
+        songs: <SourceSongRecord>[
+          for (int lang = 0; lang < 20; lang++)
+            for (int item = 0; item < 3; item++)
+              _record(
+                sourceSongId: 'lru-$lang-$item',
+                title: 'LRU $lang-$item',
+                artist: 'Artist $lang-$item',
+                languages: <String>['L$lang'],
+              ),
+        ],
+      );
+      for (int lang = 0; lang < 20; lang++) {
+        final p0 = await fileStore.queryAggregateSongs(
+          pageIndex: 0,
+          pageSize: 2,
+          language: 'L$lang',
+        );
+        expect(p0.totalCount, 3);
+        expect(p0.songs.length, 2);
+      }
+      for (int lang = 0; lang < 20; lang++) {
+        final p1 = await fileStore.queryAggregateSongs(
+          pageIndex: 1,
+          pageSize: 2,
+          language: 'L$lang',
+        );
+        expect(p1.totalCount, 3);
+        expect(p1.songs.single.title, 'LRU $lang-2');
+      }
+
+      // Close invalidates caches so reopening/re-querying reads fresh DB state.
+      final p0BeforeClose = await fileStore.queryAggregateSongs(
+        pageIndex: 0,
+        pageSize: 2,
+        language: 'L0',
+      );
+      expect(p0BeforeClose.totalCount, 3);
+      await fileStore.close();
+
+      final Database rawDb = await databaseFactoryFfi.openDatabase(
+        dbPath,
+        options: OpenDatabaseOptions(singleInstance: false),
+      );
+      await rawDb.delete(
+        MediaIndexStore.sourceSongItemsTable,
+        where: '${MediaIndexStore.columnSourceSongId} = ?',
+        whereArgs: <Object?>['lru-0-0'],
+      );
+      await rawDb.close();
+
+      final p1AfterCloseAndRepair = await fileStore.queryAggregateSongs(
+        pageIndex: 1,
+        pageSize: 2,
+        language: 'L0',
+      );
+      expect(p1AfterCloseAndRepair.totalCount, 2);
+      expect(p1AfterCloseAndRepair.songs, isEmpty);
+    },
+  );
 }
 
 SourceSongRecord _record({

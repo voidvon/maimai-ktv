@@ -42,12 +42,14 @@ class LibrarySession {
   void dispose() {
     _disposed = true;
     _libraryQueryGeneration += 1;
+    _activeAppendGeneration = null;
   }
 
   final String allLanguagesLabel;
 
   int _libraryQueryGeneration = 0;
   int _refreshGeneration = 0;
+  int? _activeAppendGeneration;
 
   bool _isCurrentRefresh(int generation, String? directory) =>
       !_disposed &&
@@ -138,6 +140,7 @@ class LibrarySession {
     final KtvState state = _readState();
     if (state.route != KtvRoute.songBook ||
         state.isLoadingLibraryPage ||
+        _activeAppendGeneration != null ||
         !state.hasMoreLibraryItems) {
       return Future<void>.value();
     }
@@ -283,18 +286,26 @@ class LibrarySession {
     );
     final int resultPageSize = math.max(1, retainedPageSize ?? targetPageSize);
     final int generation = ++_libraryQueryGeneration;
+    _activeAppendGeneration = append ? generation : null;
 
-    _writeState(
-      state.copyWith(
-        isLoadingLibraryPage: true,
-        libraryPageIndex: loadingPageIndex,
-        libraryPageSize: resultPageSize,
-        libraryLoadMoreErrorMessage: null,
-        libraryScanErrorMessage: clearErrorMessage
-            ? null
-            : state.libraryScanErrorMessage,
-      ),
-    );
+    final bool shouldEmitLoadingState =
+        !append ||
+        state.libraryLoadMoreErrorMessage != null ||
+        state.libraryPageSize != resultPageSize ||
+        (clearErrorMessage && state.libraryScanErrorMessage != null);
+    if (shouldEmitLoadingState) {
+      _writeState(
+        state.copyWith(
+          isLoadingLibraryPage: true,
+          libraryPageIndex: loadingPageIndex,
+          libraryPageSize: resultPageSize,
+          libraryLoadMoreErrorMessage: null,
+          libraryScanErrorMessage: clearErrorMessage
+              ? null
+              : state.libraryScanErrorMessage,
+        ),
+      );
+    }
 
     try {
       final KtvState currentState = _readState();
@@ -390,6 +401,10 @@ class LibrarySession {
                 libraryLoadMoreErrorMessage: null,
               ),
       );
+    } finally {
+      if (_activeAppendGeneration == generation) {
+        _activeAppendGeneration = null;
+      }
     }
   }
 
@@ -672,31 +687,54 @@ class LibrarySession {
   }
 
   List<Song> _mergeSongs(List<Song> loaded, Iterable<Song> nextPage) {
-    final List<Song> merged = List<Song>.of(loaded);
-    final Set<Song> seen = loaded.toSet();
-    for (final Song song in nextPage) {
-      if (seen.add(song)) {
-        merged.add(song);
-      }
+    final Iterator<Song> iterator = nextPage.iterator;
+    if (!iterator.moveNext()) {
+      return loaded;
     }
-    return UnmodifiableListView<Song>(merged);
+    final Set<Song> seen = loaded.toSet();
+    List<Song>? merged;
+    do {
+      final Song song = iterator.current;
+      if (seen.add(song)) {
+        (merged ??= List<Song>.of(loaded)).add(song);
+      }
+    } while (iterator.moveNext());
+    return merged == null ? loaded : UnmodifiableListView<Song>(merged);
   }
 
   List<Artist> _mergeArtists(List<Artist> loaded, Iterable<Artist> nextPage) {
-    final List<Artist> merged = List<Artist>.of(loaded);
+    final Iterator<Artist> iterator = nextPage.iterator;
+    if (!iterator.moveNext()) {
+      return loaded;
+    }
     final Set<String> seenNames = loaded
         .map((Artist artist) => artist.name)
         .toSet();
-    for (final Artist artist in nextPage) {
+    List<Artist>? merged;
+    do {
+      final Artist artist = iterator.current;
       if (seenNames.add(artist.name)) {
-        merged.add(artist);
+        (merged ??= List<Artist>.of(loaded)).add(artist);
       }
-    }
-    return UnmodifiableListView<Artist>(merged);
+    } while (iterator.moveNext());
+    return merged == null ? loaded : UnmodifiableListView<Artist>(merged);
   }
 
-  Set<String> _mergeIds(Iterable<String> loaded, Iterable<String> nextPage) {
-    return UnmodifiableSetView<String>(<String>{...loaded, ...nextPage});
+  Set<String> _mergeIds(Set<String> loaded, Iterable<String> nextPage) {
+    final Iterator<String> iterator = nextPage.iterator;
+    if (!iterator.moveNext()) {
+      return loaded;
+    }
+    Set<String>? merged;
+    do {
+      final String id = iterator.current;
+      if (merged != null) {
+        merged.add(id);
+      } else if (!loaded.contains(id)) {
+        merged = Set<String>.of(loaded)..add(id);
+      }
+    } while (iterator.moveNext());
+    return merged == null ? loaded : UnmodifiableSetView<String>(merged);
   }
 
   Future<void> _syncConfiguredSourceFlags({

@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:ktv2/ktv2.dart';
 
@@ -190,6 +188,7 @@ class SongTile extends StatelessWidget {
     required this.title,
     required this.subtitle,
     this.highlighted = false,
+    this.compact = false,
     this.downloadProgress,
     this.downloadProgressListenable,
     this.downloadProgressBuilder,
@@ -201,6 +200,7 @@ class SongTile extends StatelessWidget {
   final String title;
   final String subtitle;
   final bool highlighted;
+  final bool compact;
   final double? downloadProgress;
   final Listenable? downloadProgressListenable;
   final double? Function()? downloadProgressBuilder;
@@ -219,122 +219,120 @@ class SongTile extends StatelessWidget {
     final double? normalizedDownloadProgress = downloadProgress
         ?.clamp(0, 1)
         .toDouble();
+    final double horizontalPadding = compact ? 10 : 12;
+    final double verticalPadding = compact ? 4 : 5;
+    final double titleFontSize = compact ? 10 : 11;
+    final double subtitleFontSize = compact ? 8 : 9;
+    final double textGap = compact ? 2 : 4;
+    final double trailingGap = compact ? 6 : 8;
+    final double actionIconSize = compact ? 14 : 16;
+    final double progressGap = compact ? 3 : 4;
+    final double progressHeight = compact ? 2 : 2.5;
 
-    return Material(
-      color: backgroundColor,
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(8),
+    return Semantics(
+      button: onTap != null,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: LayoutBuilder(
-          builder: (BuildContext context, BoxConstraints constraints) {
-            final bool useCompactLayout = constraints.maxHeight < 42;
-            final double horizontalPadding = useCompactLayout ? 10 : 12;
-            final double verticalPadding = useCompactLayout ? 4 : 6;
-            final double titleFontSize = useCompactLayout ? 10 : 11;
-            final double subtitleFontSize = useCompactLayout ? 8 : 9;
-            final double textGap = useCompactLayout ? 2 : 4;
-            final double trailingGap = useCompactLayout ? 6 : 8;
-            final double actionIconSize = useCompactLayout ? 14 : 16;
-            final double progressGap = useCompactLayout ? 3 : 4;
-            final double progressHeight = useCompactLayout ? 2 : 2.5;
-
-            return Container(
-              padding: EdgeInsets.fromLTRB(
-                horizontalPadding,
-                verticalPadding,
-                useCompactLayout ? 8 : 10,
-                verticalPadding,
-              ),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0x1AFFFFFF)),
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  Expanded(
-                    child: Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: <Widget>[
-                              Text(
-                                context.localizedSongTitle(title),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: titleFontSize,
-                                  fontWeight: FontWeight.w600,
-                                  height: 1.1,
-                                  color: const Color(0xEDFFF7FF),
-                                ),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: backgroundColor,
+            borderRadius: const BorderRadius.all(Radius.circular(8)),
+            border: const Border.fromBorderSide(
+              BorderSide(color: Color(0x1AFFFFFF)),
+            ),
+          ),
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              horizontalPadding,
+              verticalPadding,
+              compact ? 8 : 10,
+              verticalPadding,
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                Expanded(
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: <Widget>[
+                            Text(
+                              context.localizedSongTitle(title),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: titleFontSize,
+                                fontWeight: FontWeight.w600,
+                                height: 1.1,
+                                color: const Color(0xEDFFF7FF),
                               ),
-                              SizedBox(height: textGap),
-                              Text(
-                                _localizeSongSubtitle(context, subtitle),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: subtitleFontSize,
-                                  fontWeight: FontWeight.w500,
-                                  height: 1.1,
-                                  color: subtitleColor,
-                                ),
+                            ),
+                            SizedBox(height: textGap),
+                            Text(
+                              _localizeSongSubtitle(context, subtitle),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: subtitleFontSize,
+                                fontWeight: FontWeight.w500,
+                                height: 1.1,
+                                color: subtitleColor,
                               ),
-                            ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (trailing != null) ...<Widget>[
+                        SizedBox(width: trailingGap),
+                        DefaultTextStyle.merge(
+                          style: TextStyle(
+                            fontSize: compact ? 8 : 9,
+                            fontWeight: FontWeight.w600,
+                            color: const Color(0xCCFFF7FF),
+                          ),
+                          child: IconTheme.merge(
+                            data: IconThemeData(
+                              size: actionIconSize,
+                              color: const Color(0xB8F3DAFF),
+                            ),
+                            child: trailing!,
                           ),
                         ),
-                        if (trailing != null) ...<Widget>[
-                          SizedBox(width: trailingGap),
-                          DefaultTextStyle.merge(
-                            style: TextStyle(
-                              fontSize: useCompactLayout ? 8 : 9,
-                              fontWeight: FontWeight.w600,
-                              color: const Color(0xCCFFF7FF),
-                            ),
-                            child: IconTheme.merge(
-                              data: IconThemeData(
-                                size: actionIconSize,
-                                color: const Color(0xB8F3DAFF),
-                              ),
-                              child: trailing!,
-                            ),
-                          ),
-                        ],
                       ],
-                    ),
+                    ],
                   ),
-                  if (downloadProgressListenable != null &&
-                      downloadProgressBuilder != null)
-                    ListenableBuilder(
-                      listenable: downloadProgressListenable!,
-                      builder: (BuildContext context, _) {
-                        final double? liveProgress = downloadProgressBuilder!()
-                            ?.clamp(0, 1)
-                            .toDouble();
-                        if (liveProgress == null) {
-                          return const SizedBox.shrink();
-                        }
-                        return _buildProgressBar(
-                          progress: liveProgress,
-                          progressGap: progressGap,
-                          progressHeight: progressHeight,
-                        );
-                      },
-                    )
-                  else if (normalizedDownloadProgress != null)
-                    _buildProgressBar(
-                      progress: normalizedDownloadProgress,
-                      progressGap: progressGap,
-                      progressHeight: progressHeight,
-                    ),
-                ],
-              ),
-            );
-          },
+                ),
+                if (downloadProgressListenable != null &&
+                    downloadProgressBuilder != null)
+                  ListenableBuilder(
+                    listenable: downloadProgressListenable!,
+                    builder: (BuildContext context, _) {
+                      final double? liveProgress = downloadProgressBuilder!()
+                          ?.clamp(0, 1)
+                          .toDouble();
+                      if (liveProgress == null) {
+                        return const SizedBox.shrink();
+                      }
+                      return _buildProgressBar(
+                        progress: liveProgress,
+                        progressGap: progressGap,
+                        progressHeight: progressHeight,
+                      );
+                    },
+                  )
+                else if (normalizedDownloadProgress != null)
+                  _buildProgressBar(
+                    progress: normalizedDownloadProgress,
+                    progressGap: progressGap,
+                    progressHeight: progressHeight,
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -400,20 +398,25 @@ class SongTileIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool isEnabled = onPressed != null;
-    return Material(
-      color: isEnabled ? const Color(0x12FFFFFF) : Colors.transparent,
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
+    return Semantics(
+      button: isEnabled,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onPressed,
-        child: SizedBox(
-          width: size,
-          height: size,
-          child: Icon(
-            icon,
-            color: isEnabled || preserveColorWhenDisabled
-                ? (color ?? const Color(0xB8F3DAFF))
-                : const Color(0x7AFFF7FF),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: isEnabled ? const Color(0x12FFFFFF) : Colors.transparent,
+            shape: BoxShape.circle,
+          ),
+          child: SizedBox(
+            width: size,
+            height: size,
+            child: Icon(
+              icon,
+              color: isEnabled || preserveColorWhenDisabled
+                  ? (color ?? const Color(0xB8F3DAFF))
+                  : const Color(0x7AFFF7FF),
+            ),
           ),
         ),
       ),
@@ -422,10 +425,18 @@ class SongTileIconButton extends StatelessWidget {
 }
 
 class ArtistTile extends StatelessWidget {
-  const ArtistTile({super.key, required this.artist, this.onTap});
+  const ArtistTile({
+    super.key,
+    required this.artist,
+    this.onTap,
+    this.compact = false,
+    this.avatarSize,
+  });
 
   final Artist artist;
   final VoidCallback? onTap;
+  final bool compact;
+  final double? avatarSize;
 
   @override
   Widget build(BuildContext context) {
@@ -434,143 +445,113 @@ class ArtistTile extends StatelessWidget {
     final String avatarLabel = displayName == artist.name
         ? artist.avatarLabel
         : String.fromCharCodes(displayName.runes.take(3));
-    return Material(
-      type: MaterialType.transparency,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
-        child: LayoutBuilder(
-          builder: (BuildContext context, BoxConstraints constraints) {
-            final bool useCompactLayout =
-                constraints.maxHeight < 88 || constraints.maxWidth < 128;
-            final double horizontalPadding = useCompactLayout ? 2 : 6;
-            final double verticalPadding = useCompactLayout ? 1 : 4;
-            final double availableWidth = math.max(
-              0,
-              constraints.maxWidth - (horizontalPadding * 2),
-            );
-            final double nameFontSize = useCompactLayout ? 12 : 13;
-            final double nameGap = useCompactLayout ? 6 : 10;
-            final double nameHeight = nameFontSize * 1.12;
-            final double availableAvatarHeight = math.max(
-              0,
-              constraints.maxHeight -
-                  (verticalPadding * 2) -
-                  nameGap -
-                  nameHeight,
-            );
-            final double avatarSize = math.min(
-              (availableWidth * 0.66).clamp(
-                useCompactLayout ? 24.0 : 30.0,
-                useCompactLayout ? 42.0 : 52.0,
+    final double horizontalPadding = compact ? 2 : 6;
+    final double verticalPadding = compact ? 1 : 4;
+    final double nameFontSize = compact ? 12 : 13;
+    final double nameGap = compact ? 6 : 10;
+    final double effectiveAvatarSize = avatarSize ?? (compact ? 42.0 : 48.0);
+    final double avatarLabelFontSize = (effectiveAvatarSize * 0.32).clamp(
+      compact ? 8.5 : 10.5,
+      compact ? 10.5 : 13,
+    );
+    final double badgeFontSize = (effectiveAvatarSize * 0.24).clamp(
+      compact ? 7.5 : 8.5,
+      compact ? 9.0 : 10.5,
+    );
+    final double badgeHorizontalPadding = (effectiveAvatarSize * 0.14).clamp(
+      4.0,
+      6.0,
+    );
+    final double badgeVerticalPadding = (effectiveAvatarSize * 0.05).clamp(
+      1.5,
+      2.5,
+    );
+    final Widget avatar = Stack(
+      clipBehavior: Clip.none,
+      children: <Widget>[
+        Container(
+          width: effectiveAvatarSize,
+          height: effectiveAvatarSize,
+          decoration: const BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: <Color>[Color(0xFF8BC4FF), Color(0xFF7562FF)],
+            ),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            avatarLabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: avatarLabelFontSize,
+              fontWeight: FontWeight.w800,
+              color: Colors.white,
+            ),
+          ),
+        ),
+        Positioned(
+          right: compact ? -6 : -4,
+          bottom: compact ? -4 : -2,
+          child: Container(
+            constraints: BoxConstraints(
+              minWidth: badgeFontSize + (badgeHorizontalPadding * 2),
+            ),
+            padding: EdgeInsets.symmetric(
+              horizontal: badgeHorizontalPadding,
+              vertical: badgeVerticalPadding,
+            ),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFF8A63),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: const Color(0xCCFFF7FF), width: 0.8),
+            ),
+            child: Text(
+              badgeLabel,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: badgeFontSize,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+                height: 1,
               ),
-              (availableAvatarHeight * 0.72).clamp(
-                useCompactLayout ? 24.0 : 30.0,
-                useCompactLayout ? 42.0 : 52.0,
-              ),
-            );
-            final double avatarLabelFontSize = (avatarSize * 0.32).clamp(
-              useCompactLayout ? 8.5 : 10.5,
-              useCompactLayout ? 10.5 : 13,
-            );
-            final double badgeFontSize = (avatarSize * 0.24).clamp(
-              useCompactLayout ? 7.5 : 8.5,
-              useCompactLayout ? 9.0 : 10.5,
-            );
-            final double badgeHorizontalPadding = (avatarSize * 0.14).clamp(
-              4.0,
-              6.0,
-            );
-            final double badgeVerticalPadding = (avatarSize * 0.05).clamp(
-              1.5,
-              2.5,
-            );
-            final Widget avatar = Stack(
-              clipBehavior: Clip.none,
-              children: <Widget>[
-                Container(
-                  width: avatarSize,
-                  height: avatarSize,
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: <Color>[Color(0xFF8BC4FF), Color(0xFF7562FF)],
-                    ),
-                  ),
-                  alignment: Alignment.center,
-                  child: Text(
-                    avatarLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: avatarLabelFontSize,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-                Positioned(
-                  right: useCompactLayout ? -6 : -4,
-                  bottom: useCompactLayout ? -4 : -2,
-                  child: Container(
-                    constraints: BoxConstraints(
-                      minWidth: badgeFontSize + (badgeHorizontalPadding * 2),
-                    ),
-                    padding: EdgeInsets.symmetric(
-                      horizontal: badgeHorizontalPadding,
-                      vertical: badgeVerticalPadding,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFF8A63),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: const Color(0xCCFFF7FF),
-                        width: 0.8,
-                      ),
-                    ),
-                    child: Text(
-                      badgeLabel,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: badgeFontSize,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
-                        height: 1,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            );
+            ),
+          ),
+        ),
+      ],
+    );
 
-            return Container(
-              padding: EdgeInsets.symmetric(
-                horizontal: horizontalPadding,
-                vertical: verticalPadding,
+    return Semantics(
+      button: onTap != null,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: horizontalPadding,
+            vertical: verticalPadding,
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              avatar,
+              SizedBox(height: nameGap),
+              Text(
+                displayName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: nameFontSize,
+                  fontWeight: FontWeight.w700,
+                  height: 1.05,
+                  color: const Color(0xEDFFF7FF),
+                ),
               ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  avatar,
-                  SizedBox(height: nameGap),
-                  Text(
-                    displayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: nameFontSize,
-                      fontWeight: FontWeight.w700,
-                      height: 1.05,
-                      color: const Color(0xEDFFF7FF),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
+            ],
+          ),
         ),
       ),
     );

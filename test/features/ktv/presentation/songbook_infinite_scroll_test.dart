@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ktv2/ktv2.dart';
+import 'package:maimai_ktv/core/models/artist.dart';
 import 'package:maimai_ktv/core/models/song.dart';
 import 'package:maimai_ktv/features/ktv/application/ktv_controller.dart';
 import 'package:maimai_ktv/features/ktv/presentation/songbook_contracts.dart';
@@ -236,6 +239,181 @@ void main() {
       greaterThan(0),
     );
   });
+
+  testWidgets(
+    'SongTile and ArtistTile omit LayoutBuilder and preserve interactions',
+    (WidgetTester tester) async {
+      int tileTaps = 0;
+      int favoriteTaps = 0;
+      int artistTaps = 0;
+      final ValueNotifier<double?> progressNotifier = ValueNotifier<double?>(
+        0.25,
+      );
+      addTearDown(progressNotifier.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
+            AppLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Column(
+              children: <Widget>[
+                SizedBox(
+                  width: 320,
+                  height: 48,
+                  child: SongTile(
+                    title: '晴天',
+                    subtitle: '周杰伦 · 国语',
+                    downloadProgress: 0.25,
+                    downloadProgressListenable: progressNotifier,
+                    downloadProgressBuilder: () => progressNotifier.value,
+                    progressKey: const ValueKey<String>('song-progress'),
+                    trailing: SongTileIconButton(
+                      icon: Icons.favorite_border_rounded,
+                      onPressed: () => favoriteTaps += 1,
+                    ),
+                    onTap: () => tileTaps += 1,
+                  ),
+                ),
+                SizedBox(
+                  width: 100,
+                  height: 104,
+                  child: ArtistTile(
+                    artist: const Artist(
+                      name: '周杰伦',
+                      songCount: 12,
+                      searchIndex: 'zhoujielun',
+                    ),
+                    compact: true,
+                    avatarSize: 42,
+                    onTap: () => artistTaps += 1,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      expect(
+        find.descendant(
+          of: find.byType(SongTile),
+          matching: find.byType(LayoutBuilder),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(ArtistTile),
+          matching: find.byType(LayoutBuilder),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(SongTile),
+          matching: find.byType(Material),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(ArtistTile),
+          matching: find.byType(Material),
+        ),
+        findsNothing,
+      );
+
+      final LinearProgressIndicator initialBar = tester
+          .widget<LinearProgressIndicator>(
+            find.byKey(const ValueKey<String>('song-progress')),
+          );
+      expect(initialBar.value, 0.25);
+
+      progressNotifier.value = 0.75;
+      await tester.pump();
+      final LinearProgressIndicator updatedBar = tester
+          .widget<LinearProgressIndicator>(
+            find.byKey(const ValueKey<String>('song-progress')),
+          );
+      expect(updatedBar.value, 0.75);
+
+      await tester.tap(find.text('晴天'));
+      await tester.tap(find.byIcon(Icons.favorite_border_rounded));
+      await tester.tap(find.byType(ArtistTile));
+      expect(tileTaps, 1);
+      expect(favoriteTaps, 1);
+      expect(artistTaps, 1);
+    },
+  );
+
+  testWidgets(
+    'SongBookRightColumn isolates scroll view, uses 8-row cache extent, and marks queued songs',
+    (WidgetTester tester) async {
+      _setTestViewport(tester);
+      final List<Song> songs = _buildSongs(20, prefix: '曲库歌曲');
+      final FakePlayerController controller = FakePlayerController()
+        ..setState(
+          PlayerState(
+            currentMediaPath: songs.first.mediaPath,
+            playbackDuration: const Duration(minutes: 4),
+          ),
+        );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        _buildHarness(
+          controller: controller,
+          viewModel: _buildViewModel(
+            route: KtvRoute.songBook,
+            songs: songs,
+            queuedSongs: <Song>[songs[0], songs[1]],
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final CustomScrollView scrollView = tester.widget<CustomScrollView>(
+        find.byType(CustomScrollView),
+      );
+      expect(
+        scrollView.scrollCacheExtent,
+        const ScrollCacheExtent.pixels(44 * 8),
+      );
+      expect(
+        find.ancestor(
+          of: find.byType(CustomScrollView),
+          matching: find.byType(RepaintBoundary),
+        ),
+        findsWidgets,
+      );
+      expect(
+        find.ancestor(
+          of: find.byType(CustomScrollView),
+          matching: find.byWidgetPredicate(
+            (Widget widget) =>
+                widget is Material && widget.type == MaterialType.transparency,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(SongTile),
+          matching: find.byType(LayoutBuilder),
+        ),
+        findsNothing,
+      );
+      expect(find.textContaining('当前播放'), findsOneWidget);
+      expect(find.textContaining('已点'), findsWidgets);
+    },
+  );
 }
 
 void _setTestViewport(WidgetTester tester) {

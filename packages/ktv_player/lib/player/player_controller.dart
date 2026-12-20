@@ -10,6 +10,7 @@ abstract class PlayerController extends ChangeNotifier {
 
   PlayerState get state;
   Listenable get videoViewListenable => this;
+  Listenable get playbackProgressListenable => this;
 
   AudioOutputMode get audioOutputMode => state.audioOutputMode;
   bool get hasMedia => currentMediaPath != null;
