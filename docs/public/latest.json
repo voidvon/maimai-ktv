@@ -15,36 +15,36 @@
       }
     },
     "android": {
-      "version": "1.0.0-alpha.9",
-      "buildNumber": 9,
-      "publishedAt": "2026-08-22T01:15:53Z",
+      "version": "1.0.0-alpha.10",
+      "buildNumber": 10,
+      "publishedAt": "2026-12-20T08:39:30Z",
       "required": false,
       "notes": [
-        "- 歌曲搜索支持实时拼音首字母匹配。",
-        "- 歌曲列表改为无限滚动加载，并提供加载失败重试。",
-        "- 优化歌曲分页、筛选与缓存，提升收藏、常用歌曲和搜索结果的加载体验。",
-        "- 修复 Android 设备上升降调未实际生效的问题。",
+        "- 大幅优化 Android 边播边滚歌单流畅度，视频输出切换为 Flutter 原生纹理渲染，减少混合合成掉帧，并优化分页索引、增量加载与卡片绘制。",
+        "- 优化歌库索引、拼音首字母搜索与多数据源刷新速度，数据库升级时自动保留已有配置与曲库数据。",
+        "- 优化 Android、Windows、macOS 与 iOS 播放器的稳定性与状态同步。",
+        "- 强化云端播放缓存管理、断点下载稳定性、安全凭据存储与多语言文案一致性。",
         "- 这是一个 Alpha 预发布版本，主要用于测试与验证。"
       ],
       "download": {
         "mode": "apk",
-        "fallbackUrl": "https://dl.maimai.0122.vip/releases/v1.0.0-alpha.9/maimai-ktv-1.0.0-alpha.9-android-universal.apk",
-        "fallbackSha256": "9efbfda37c0b3544854d43546c28767a0e38099d8e187178433e427d3456a834",
+        "fallbackUrl": "https://dl.maimai.0122.vip/releases/v1.0.0-alpha.10/maimai-ktv-1.0.0-alpha.10-android-universal.apk",
+        "fallbackSha256": "1d6bd2a4fe37ade3b249fa76707d8d83695513fca65fa3535dfa8bca2db63fc6",
         "variants": [
           {
             "abi": "arm64-v8a",
-            "url": "https://dl.maimai.0122.vip/releases/v1.0.0-alpha.9/maimai-ktv-1.0.0-alpha.9-android-arm64-v8a.apk",
-            "sha256": "a6f7453710f04602fb237b5603fc5131d111b47885f4975d99562c2686303991"
+            "url": "https://dl.maimai.0122.vip/releases/v1.0.0-alpha.10/maimai-ktv-1.0.0-alpha.10-android-arm64-v8a.apk",
+            "sha256": "7be3b3ab65c4109f66772f2fdc5124c8cff9ca48c1366557cd75afe6848cef32"
           },
           {
             "abi": "armeabi-v7a",
-            "url": "https://dl.maimai.0122.vip/releases/v1.0.0-alpha.9/maimai-ktv-1.0.0-alpha.9-android-armeabi-v7a.apk",
-            "sha256": "436232db60b5189c6e42dc285c9c79076bdc0e1515ca6c1bf63f659b72c457fb"
+            "url": "https://dl.maimai.0122.vip/releases/v1.0.0-alpha.10/maimai-ktv-1.0.0-alpha.10-android-armeabi-v7a.apk",
+            "sha256": "b3a0202999fc602a10f884504de658b2fe118b4452d529b3c99eae4adec4edb1"
           },
           {
             "abi": "x86_64",
-            "url": "https://dl.maimai.0122.vip/releases/v1.0.0-alpha.9/maimai-ktv-1.0.0-alpha.9-android-x86_64.apk",
-            "sha256": "43aec406cca49f47abbe768b538dd63db9e8bacc430b34fae89952ee0965fdc8"
+            "url": "https://dl.maimai.0122.vip/releases/v1.0.0-alpha.10/maimai-ktv-1.0.0-alpha.10-android-x86_64.apk",
+            "sha256": "b57c22fc979f02613613fc3e4f65cc31b82e010f059f2de7f3af99171e69ebd0"
           }
         ]
       }
