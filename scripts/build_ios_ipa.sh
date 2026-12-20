@@ -99,6 +99,17 @@ if [[ $skip_pub_get -eq 1 ]]; then
   flutter_build_args+=(--no-pub)
 fi
 
+for var_name in \
+  BAIDU_PAN_APP_ID \
+  BAIDU_PAN_APP_KEY \
+  BAIDU_PAN_SECRET_KEY \
+  BAIDU_PAN_SIGN_KEY; do
+  var_value="${!var_name:-}"
+  if [[ -n "$var_value" ]]; then
+    flutter_build_args+=("--dart-define=${var_name}=${var_value}")
+  fi
+done
+
 if [[ -z "$team_id" ]]; then
   echo "==> Building unsigned iOS app"
   (cd "$repo_root" && flutter "${flutter_build_args[@]}" --no-codesign)

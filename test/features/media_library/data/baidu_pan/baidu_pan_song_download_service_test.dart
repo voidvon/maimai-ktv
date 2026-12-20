@@ -10,7 +10,7 @@ import '../../../../test_support/ktv_test_doubles.dart';
 
 void main() {
   test(
-    'downloadSong returns a BaiduPanDownloadResult and saves the file',
+    'downloadSong returns a BaiduPanDownloadResult, saves the file, and removes redundant cache copy',
     () async {
       final Directory tempDir = await Directory.systemTemp.createTemp(
         'baidu-pan-download-test-',
@@ -38,6 +38,8 @@ void main() {
 
       expect(result, isA<BaiduPanDownloadResult>());
       expect(await File(result.savedPath).exists(), isTrue);
+      expect(await File(result.savedPath).readAsString(), 'video-bytes');
+      expect(await cacheFile.exists(), isFalse);
       expect(result.usedPreferredDirectory, isFalse);
     },
   );

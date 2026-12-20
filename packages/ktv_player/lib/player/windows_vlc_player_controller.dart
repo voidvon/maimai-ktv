@@ -6,9 +6,7 @@ import 'platform_channel/native_player_channels.dart';
 import 'platform_channel_player_controller.dart';
 
 class WindowsVlcPlayerController extends PlatformChannelPlayerController {
-  WindowsVlcPlayerController({
-    super.channels = const NativePlayerChannels(),
-  });
+  WindowsVlcPlayerController({super.channels = const NativePlayerChannels()});
 
   @override
   String get eventErrorPrefix => 'Windows 原生 VLC 播放器事件异常';

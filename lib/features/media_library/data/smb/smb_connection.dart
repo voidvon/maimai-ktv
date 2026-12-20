@@ -1,8 +1,23 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dart_smb2/dart_smb2.dart';
 
 import 'smb_models.dart';
+
+const Duration kDefaultSmbOperationTimeout = Duration(seconds: 20);
+
+Future<T> _withSmbTimeout<T>(
+  Future<T> Function() action, {
+  required Duration timeout,
+  required String message,
+}) async {
+  try {
+    return await action().timeout(timeout);
+  } on TimeoutException catch (error) {
+    throw SmbException(message, error);
+  }
+}
 
 abstract class SmbConnection {
   Future<SmbRemoteFile> stat(String path);
@@ -33,12 +48,17 @@ Future<List<SmbShare>> listPackageSmbShares({
   required String username,
   required String password,
   required String domain,
+  Duration timeout = kDefaultSmbOperationTimeout,
 }) async {
-  final List<Smb2ShareInfo> shares = await Smb2Pool.listSharesOn(
-    host: host,
-    user: username.trim().isEmpty ? null : username,
-    password: password.trim().isEmpty ? null : password,
-    domain: domain.trim().isEmpty ? null : domain,
+  final List<Smb2ShareInfo> shares = await _withSmbTimeout(
+    () => Smb2Pool.listSharesOn(
+      host: host,
+      user: username.trim().isEmpty ? null : username,
+      password: password.trim().isEmpty ? null : password,
+      domain: domain.trim().isEmpty ? null : domain,
+    ),
+    timeout: timeout,
+    message: 'SMB 共享列表查询超时：$host',
   );
   return shares
       .where(
@@ -52,30 +72,43 @@ Future<List<SmbShare>> listPackageSmbShares({
 Future<SmbConnection> createPackageSmbConnection({
   required SmbSourceConfig config,
   required String password,
+  Duration timeout = kDefaultSmbOperationTimeout,
 }) async {
-  final Smb2Pool connection = await Smb2Pool.connect(
-    host: config.host,
-    share: config.share,
-    user: config.username.trim().isEmpty ? null : config.username,
-    password: password.trim().isEmpty ? null : password,
-    domain: config.domain.trim().isEmpty ? null : config.domain,
-    workers: 1,
-    version: Smb2Version.any3,
-    signing: true,
+  final Smb2Pool connection = await _withSmbTimeout(
+    () => Smb2Pool.connect(
+      host: config.host,
+      share: config.share,
+      user: config.username.trim().isEmpty ? null : config.username,
+      password: password.trim().isEmpty ? null : password,
+      domain: config.domain.trim().isEmpty ? null : config.domain,
+      workers: 1,
+      version: Smb2Version.any3,
+      signing: true,
+    ),
+    timeout: timeout,
+    message: 'SMB 连接超时：${config.host}/${config.share}',
   );
-  return DartSmb2Connection(connection);
+  return DartSmb2Connection(connection, timeout: timeout);
 }
 
 class DartSmb2Connection implements SmbConnection {
-  DartSmb2Connection(this._connection);
+  DartSmb2Connection(
+    this._connection, {
+    this.timeout = kDefaultSmbOperationTimeout,
+  });
 
   final Smb2Pool _connection;
+  final Duration timeout;
 
   @override
   Future<SmbRemoteFile> stat(String path) async {
     final String relativePath = _toRelativePath(path);
     try {
-      final Smb2Stat stat = await _connection.stat(relativePath);
+      final Smb2Stat stat = await _withSmbTimeout(
+        () => _connection.stat(relativePath),
+        timeout: timeout,
+        message: 'SMB 状态查询超时：$path',
+      );
       return _mapStat(path, stat);
     } on Smb2Exception catch (error) {
       throw SmbException('SMB 路径不存在：$path', error);
@@ -87,8 +120,10 @@ class DartSmb2Connection implements SmbConnection {
     final String normalizedPath = _normalizeRemotePath(path);
     final String relativePath = _toRelativePath(normalizedPath);
     try {
-      final List<Smb2DirEntry> entries = await _connection.listDirectory(
-        relativePath,
+      final List<Smb2DirEntry> entries = await _withSmbTimeout(
+        () => _connection.listDirectory(relativePath),
+        timeout: timeout,
+        message: 'SMB 目录读取超时：$path',
       );
       return entries
           .map(
@@ -107,31 +142,37 @@ class DartSmb2Connection implements SmbConnection {
       throw const SmbException('SMB 读取偏移不能小于 0');
     }
     final String relativePath = _toRelativePath(path);
-    final (Smb2PoolHandle handle, int size) = await _connection
-        .openFileWithSize(relativePath);
-    if (start >= size) {
-      await _connection.closeHandle(handle);
-      return const Stream<Uint8List>.empty();
-    }
-    return _readFromHandle(handle, start: start, size: size);
+    return _openAndRead(path, relativePath, start: start);
   }
 
   @override
   Future<void> close() => _connection.disconnect();
 
-  Stream<Uint8List> _readFromHandle(
-    Smb2PoolHandle handle, {
+  Stream<Uint8List> _openAndRead(
+    String originalPath,
+    String relativePath, {
     required int start,
-    required int size,
   }) async* {
-    int offset = start;
+    final (Smb2PoolHandle handle, int size) = await _withSmbTimeout(
+      () => _connection.openFileWithSize(relativePath),
+      timeout: timeout,
+      message: 'SMB 打开文件超时：$originalPath',
+    );
     try {
+      if (start >= size) {
+        return;
+      }
+      int offset = start;
       while (offset < size) {
         final int length = (size - offset).clamp(1, 1024 * 1024);
-        final Uint8List chunk = await _connection.readFromHandle(
-          handle,
-          offset: offset,
-          length: length,
+        final Uint8List chunk = await _withSmbTimeout(
+          () => _connection.readFromHandle(
+            handle,
+            offset: offset,
+            length: length,
+          ),
+          timeout: timeout,
+          message: 'SMB 文件读取超时：$originalPath',
         );
         if (chunk.isEmpty) {
           throw SmbException('SMB 文件读取不完整：$offset / $size 字节');

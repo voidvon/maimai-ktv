@@ -45,6 +45,7 @@ class CloudSourceSettingsController<
   TUserInfo? _userInfo;
   TQuotaInfo? _quotaInfo;
   Uri? _authorizeUri;
+  bool _disposed = false;
   bool _isLoading = false;
   bool _isSaving = false;
   bool _isLoggingIn = false;
@@ -91,6 +92,9 @@ class CloudSourceSettingsController<
 
   bool get canRefreshRemoteFolder =>
       isAuthorized && (rootPath?.trim().isNotEmpty ?? false);
+
+  @protected
+  bool get isDisposed => _disposed;
 
   @protected
   String get expiredSessionMessage => '$_providerLabel登录已过期，请重新登录。';
@@ -273,5 +277,19 @@ class CloudSourceSettingsController<
         ? value.toStringAsFixed(0)
         : value.toStringAsFixed(1);
     return '$fixed ${units[unitIndex]}';
+  }
+
+  @override
+  void notifyListeners() {
+    if (_disposed) {
+      return;
+    }
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 }

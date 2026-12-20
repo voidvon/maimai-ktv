@@ -1291,6 +1291,192 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'保存二维码失败：{error}'**
   String saveQrFailed(Object error);
+
+  /// No description provided for @updateChecking.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在检查更新'**
+  String get updateChecking;
+
+  /// No description provided for @updateReadingVersion.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在读取版本信息'**
+  String get updateReadingVersion;
+
+  /// No description provided for @currentVersionLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前版本 {version}'**
+  String currentVersionLabel(String version);
+
+  /// No description provided for @newVersionAvailable.
+  ///
+  /// In zh, this message translates to:
+  /// **'发现新版本 {version}'**
+  String newVersionAvailable(String version);
+
+  /// No description provided for @updatePlatformUnavailable.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前平台尚未发布可用更新'**
+  String get updatePlatformUnavailable;
+
+  /// No description provided for @updatePackageMissing.
+  ///
+  /// In zh, this message translates to:
+  /// **'检测到新版本，但当前平台暂未提供更新包'**
+  String get updatePackageMissing;
+
+  /// No description provided for @downloadAndInstall.
+  ///
+  /// In zh, this message translates to:
+  /// **'下载并安装'**
+  String get downloadAndInstall;
+
+  /// No description provided for @goToUpdate.
+  ///
+  /// In zh, this message translates to:
+  /// **'前往更新'**
+  String get goToUpdate;
+
+  /// No description provided for @updateActionNoEntry.
+  ///
+  /// In zh, this message translates to:
+  /// **'没有可用的更新入口'**
+  String get updateActionNoEntry;
+
+  /// No description provided for @updateActionCannotOpenReleasePage.
+  ///
+  /// In zh, this message translates to:
+  /// **'无法打开发布页'**
+  String get updateActionCannotOpenReleasePage;
+
+  /// No description provided for @updateActionReadVersionFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'读取版本信息失败：{error}'**
+  String updateActionReadVersionFailed(String error);
+
+  /// No description provided for @updateActionOpenUpdateFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'打开更新入口失败：{error}'**
+  String updateActionOpenUpdateFailed(String error);
+
+  /// No description provided for @updateActionOpenReleasePageFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'打开发布页失败：{error}'**
+  String updateActionOpenReleasePageFailed(String error);
+
+  /// No description provided for @downloadPhaseQueued.
+  ///
+  /// In zh, this message translates to:
+  /// **'排队等待下载'**
+  String get downloadPhaseQueued;
+
+  /// No description provided for @downloadPhasePreparing.
+  ///
+  /// In zh, this message translates to:
+  /// **'准备下载'**
+  String get downloadPhasePreparing;
+
+  /// No description provided for @downloadPhaseCaching.
+  ///
+  /// In zh, this message translates to:
+  /// **'缓存云端文件'**
+  String get downloadPhaseCaching;
+
+  /// No description provided for @downloadPhaseCacheComplete.
+  ///
+  /// In zh, this message translates to:
+  /// **'缓存完成'**
+  String get downloadPhaseCacheComplete;
+
+  /// No description provided for @downloadPhaseSaving.
+  ///
+  /// In zh, this message translates to:
+  /// **'保存到本地'**
+  String get downloadPhaseSaving;
+
+  /// No description provided for @downloadPhaseResuming.
+  ///
+  /// In zh, this message translates to:
+  /// **'继续下载'**
+  String get downloadPhaseResuming;
+
+  /// No description provided for @downloadPhaseResumingSave.
+  ///
+  /// In zh, this message translates to:
+  /// **'继续保存到本地'**
+  String get downloadPhaseResumingSave;
+
+  /// No description provided for @downloadPhasePausedWaiting.
+  ///
+  /// In zh, this message translates to:
+  /// **'已暂停，等待继续'**
+  String get downloadPhasePausedWaiting;
+
+  /// No description provided for @downloadPhaseCachePaused.
+  ///
+  /// In zh, this message translates to:
+  /// **'缓存已暂停'**
+  String get downloadPhaseCachePaused;
+
+  /// No description provided for @downloadPhaseFailedRetry.
+  ///
+  /// In zh, this message translates to:
+  /// **'下载失败，点击继续重试'**
+  String get downloadPhaseFailedRetry;
+
+  /// No description provided for @downloadErrorAuthExpired.
+  ///
+  /// In zh, this message translates to:
+  /// **'登录已失效，请重新登录'**
+  String get downloadErrorAuthExpired;
+
+  /// No description provided for @downloadErrorRetryLater.
+  ///
+  /// In zh, this message translates to:
+  /// **'下载失败，请稍后重试'**
+  String get downloadErrorRetryLater;
+
+  /// No description provided for @downloadErrorFileUnavailable.
+  ///
+  /// In zh, this message translates to:
+  /// **'下载失败，文件不可用'**
+  String get downloadErrorFileUnavailable;
+
+  /// No description provided for @downloadErrorServiceUnavailable.
+  ///
+  /// In zh, this message translates to:
+  /// **'下载失败，下载服务不可用'**
+  String get downloadErrorServiceUnavailable;
+
+  /// No description provided for @qrSessionMissing.
+  ///
+  /// In zh, this message translates to:
+  /// **'二维码会话不存在，请先刷新二维码'**
+  String get qrSessionMissing;
+
+  /// No description provided for @qrExportFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'无法导出二维码图片'**
+  String get qrExportFailed;
+
+  /// No description provided for @unknownSong.
+  ///
+  /// In zh, this message translates to:
+  /// **'未知歌曲'**
+  String get unknownSong;
+
+  /// No description provided for @unknownArtist.
+  ///
+  /// In zh, this message translates to:
+  /// **'未识别歌手'**
+  String get unknownArtist;
 }
 
 class _AppLocalizationsDelegate

@@ -18,6 +18,7 @@ class SettingsController extends ChangeNotifier {
   final MediaLibraryRepository _mediaLibraryRepository;
   final bool _usesImportedLocalLibrary;
 
+  bool _disposed = false;
   String? _currentDirectoryPath;
   String? _errorMessage;
   LocalDirectoryActionState _directoryActionState =
@@ -64,12 +65,15 @@ class SettingsController extends ChangeNotifier {
       final String? directory = await _mediaLibraryRepository.pickDirectory(
         initialDirectory: _currentDirectoryPath,
       );
-      if (directory == null) {
+      if (_disposed || directory == null) {
         return null;
       }
 
       final bool hasAccess = await _mediaLibraryRepository
           .ensureDirectoryAccess(directory);
+      if (_disposed) {
+        return null;
+      }
       if (!hasAccess) {
         _setPickingState(
           actionState: LocalDirectoryActionState.selecting,
@@ -105,7 +109,7 @@ class SettingsController extends ChangeNotifier {
       final selectedFiles = await _mediaLibraryRepository.pickImportFiles(
         initialDirectory: _currentDirectoryPath,
       );
-      if (selectedFiles.isEmpty) {
+      if (_disposed || selectedFiles.isEmpty) {
         return null;
       }
 
@@ -116,7 +120,7 @@ class SettingsController extends ChangeNotifier {
       final String? directory = await _mediaLibraryRepository.importPickedFiles(
         selectedFiles,
       );
-      if (directory == null) {
+      if (_disposed || directory == null) {
         return null;
       }
 
@@ -137,6 +141,20 @@ class SettingsController extends ChangeNotifier {
         errorMessage: _errorMessage,
       );
     }
+  }
+
+  @override
+  void notifyListeners() {
+    if (_disposed) {
+      return;
+    }
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 
   void _setPickingState({

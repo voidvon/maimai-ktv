@@ -22,6 +22,7 @@ class WebDavSettingsController extends ChangeNotifier {
   final WebDavCredentialStore _credentialStore;
   final WebDavClient _client;
 
+  bool _disposed = false;
   WebDavSourceConfig? _config;
   bool _hasPassword = false;
   bool _isLoading = false;
@@ -230,5 +231,19 @@ class WebDavSettingsController extends ChangeNotifier {
         ? normalized
         : '/$normalized';
     return path.endsWith('/') ? path.substring(0, path.length - 1) : path;
+  }
+
+  @override
+  void notifyListeners() {
+    if (_disposed) {
+      return;
+    }
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 }

@@ -5,6 +5,7 @@ import android.graphics.PixelFormat
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Log
 import android.view.SurfaceView
@@ -24,6 +25,13 @@ import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicLong
 
 class NativeKtvPlayerHost(
     context: Context,
@@ -45,6 +53,15 @@ class NativeKtvPlayerHost(
         const val pitchAppliedToAudioOutput = 1 shl 1
         const val pitchReapplyDelayMs = 120L
         const val maxPitchReapplyAttempts = 12
+        const val positionUpdateIntervalMs = 300L
+        const val pickedMediaCacheDirName = "picked_media"
+        const val maxPickedMediaCacheBytes = 2L * 1024L * 1024L * 1024L
+        const val maxPickedMediaCacheFiles = 12
+        const val maxSanitizedFileNameBytes = 120
+        const val maxSanitizedExtensionBytes = 16
+        const val cacheCopyBufferBytes = 64 * 1024
+        val illegalFileNameCharsRegex = Regex("[<>:\"/\\\\|?*\u0000-\u001F]")
+        val safeExtensionRegex = Regex("""^\.[A-Za-z0-9]+$""")
 
         val libVlcBridgeLoaded =
             if (!nativeSingleTrackRoutingEnabled) {
@@ -83,17 +100,44 @@ class NativeKtvPlayerHost(
         val audio: Int,
     )
 
+    private data class ContentMetadata(
+        val displayName: String?,
+        val sizeBytes: Long?,
+        val lastModifiedMs: Long?,
+    )
+
+    private data class CacheEntry(
+        val file: File,
+        val canonicalPath: String,
+        val length: Long,
+        val lastModified: Long,
+    )
+
     private val applicationContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val methodChannel = MethodChannel(messenger, "ktv/native_player")
     private val eventChannel = EventChannel(messenger, "ktv/native_player_events")
+    private val openGeneration = AtomicLong(0L)
+    private val mediaCacheExecutor: ExecutorService =
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "ktv-media-cache").apply {
+                isDaemon = true
+            }
+        }
 
+    @Volatile
+    private var isDisposed = false
     private var libVlcInstance: LibVLC? = null
     private var mediaPlayer: MediaPlayer? = null
     private var eventSink: EventChannel.EventSink? = null
     private var videoLayout: VLCVideoLayout? = null
     private var currentMediaPath: String? = null
+    @Volatile
     private var currentPlaybackPath: String? = null
+    private var pendingCacheFuture: Future<*>? = null
+    private var pendingOpenResult: MethodChannel.Result? = null
+    private var pendingOpenGeneration: Long? = null
+    private var isPositionUpdatesRunning = false
     private var playbackCompleted = false
     private var playbackError: String? = null
     private var requestedAudioOutputMode = AudioOutputMode.ORIGINAL
@@ -127,8 +171,13 @@ class NativeKtvPlayerHost(
     private val positionUpdateRunnable =
         object : Runnable {
             override fun run() {
+                if (isDisposed || !isPositionUpdatesRunning) {
+                    return
+                }
                 pushProgressUpdate()
-                mainHandler.postDelayed(this, 300L)
+                if (isPositionUpdatesRunning && !isDisposed) {
+                    mainHandler.postDelayed(this, positionUpdateIntervalMs)
+                }
             }
         }
 
@@ -139,7 +188,6 @@ class NativeKtvPlayerHost(
             "ktv/native_video_view",
             NativeKtvVideoViewFactory(this),
         )
-        mainHandler.post(positionUpdateRunnable)
     }
 
     private val libVlc: LibVLC
@@ -197,7 +245,7 @@ class NativeKtvPlayerHost(
                             ?: throw IllegalArgumentException("Missing media path")
                     val mode = parseAudioOutputMode(call.argument("audioOutputMode"))
                     val pitchShift = call.argument<Number>("pitchShiftSemitones")?.toInt() ?: 0
-                    result.success(open(path, mode, pitchShift))
+                    open(path, mode, pitchShift, result)
                 }
                 "play" -> {
                     playbackCompleted = false
@@ -205,12 +253,14 @@ class NativeKtvPlayerHost(
                     if (pendingPlaybackRequest == null) {
                         player.play()
                         setKeepScreenOnRequested(true)
+                        startPositionUpdates()
                     }
                     result.success(snapshot())
                 }
                 "pause" -> {
                     player.pause()
                     setKeepScreenOnRequested(false)
+                    stopPositionUpdates()
                     result.success(snapshot())
                 }
                 "seekToProgress" -> {
@@ -262,18 +312,24 @@ class NativeKtvPlayerHost(
         val lengthChanged = event.lengthChanged
         val voutCount = event.voutCount
         mainHandler.post {
+            if (isDisposed) {
+                return@post
+            }
             var shouldPushFullSnapshot = true
             when (eventType) {
                 MediaPlayer.Event.Opening -> {
                     playbackCompleted = false
                     playbackError = null
+                    startPositionUpdates()
                 }
                 MediaPlayer.Event.Buffering -> {
                     playbackCompleted = false
+                    startPositionUpdates()
                 }
                 MediaPlayer.Event.Playing -> {
                     playbackCompleted = false
                     playbackError = null
+                    startPositionUpdates()
                     updateSelectedAudioTrackInfo()
                     applyRequestedAudioOutputModeIfPending()
                     reapplyPitchShiftAfterAudioOutputChange("event:Playing")
@@ -281,19 +337,25 @@ class NativeKtvPlayerHost(
                 }
                 MediaPlayer.Event.Paused -> {
                     keepScreenOnRequested = false
+                    stopPositionUpdates()
                     updateSelectedAudioTrackInfo()
                 }
                 MediaPlayer.Event.Stopped -> {
                     keepScreenOnRequested = false
-                    playbackCompleted = isNearMediaEnd
+                    stopPositionUpdates()
+                    playbackCompleted = currentPlaybackPath != null && isNearMediaEnd
                 }
                 MediaPlayer.Event.EndReached -> {
                     keepScreenOnRequested = false
-                    playbackCompleted = true
-                    lastKnownPositionMs = currentDurationMs
+                    stopPositionUpdates()
+                    if (currentPlaybackPath != null) {
+                        playbackCompleted = true
+                        lastKnownPositionMs = currentDurationMs
+                    }
                 }
                 MediaPlayer.Event.EncounteredError -> {
                     keepScreenOnRequested = false
+                    stopPositionUpdates()
                     playbackError = "Android libVLC 无法识别当前文件。"
                 }
                 MediaPlayer.Event.TimeChanged -> {
@@ -348,7 +410,11 @@ class NativeKtvPlayerHost(
     }
 
     fun dispose() {
-        mainHandler.removeCallbacks(positionUpdateRunnable)
+        isDisposed = true
+        openGeneration.incrementAndGet()
+        cancelPendingOpen()
+        mediaCacheExecutor.shutdownNow()
+        stopPositionUpdates()
         eventChannel.setStreamHandler(null)
         methodChannel.setMethodCallHandler(null)
         clearPendingAttachStateListener()
@@ -359,7 +425,31 @@ class NativeKtvPlayerHost(
         videoLayout = null
     }
 
+    private fun startPositionUpdates() {
+        if (isDisposed || isPositionUpdatesRunning) {
+            return
+        }
+        isPositionUpdatesRunning = true
+        mainHandler.removeCallbacks(positionUpdateRunnable)
+        mainHandler.postDelayed(positionUpdateRunnable, positionUpdateIntervalMs)
+    }
+
+    private fun stopPositionUpdates() {
+        isPositionUpdatesRunning = false
+        mainHandler.removeCallbacks(positionUpdateRunnable)
+    }
+
+    private fun cancelPendingOpen() {
+        pendingCacheFuture?.cancel(true)
+        pendingCacheFuture = null
+        pendingOpenGeneration = null
+        val staleResult = pendingOpenResult
+        pendingOpenResult = null
+        staleResult?.success(null)
+    }
+
     private fun releasePlaybackBackend() {
+        stopPositionUpdates()
         cancelPendingAudioOutputModeApply()
         cancelPendingAudioOutputSwitchUnmute()
         cancelPendingPitchShiftReapply()
@@ -553,7 +643,10 @@ class NativeKtvPlayerHost(
         path: String,
         mode: AudioOutputMode,
         pitchShift: Int,
-    ): Map<String, Any?> {
+        result: MethodChannel.Result,
+    ) {
+        val generation = openGeneration.incrementAndGet()
+        cancelPendingOpen()
         ensurePlayablePath(path)
         currentMediaPath = path
         requestedAudioOutputMode = mode
@@ -562,7 +655,6 @@ class NativeKtvPlayerHost(
             pitchShiftSemitones = normalizedPitchShift
             releasePlaybackBackend()
         }
-        currentPlaybackPath = resolvePlaybackPath(path)
         playbackError = null
         playbackCompleted = false
         lastKnownPositionMs = 0L
@@ -572,12 +664,102 @@ class NativeKtvPlayerHost(
         appliedSingleTrackAudioOutputMode = null
         selectedAudioTrackTitle = null
         selectedAudioChannelCount = null
-        Log.i(
-            tag,
-            "open sourcePath=$path playbackPath=$currentPlaybackPath mode=$mode pitch=$pitchShiftSemitones",
-        )
-        queueOrOpenPlaybackMedia(currentPlaybackPath ?: path, 0L, shouldResume = true)
-        return snapshot()
+
+        if (!path.startsWith("content://")) {
+            currentPlaybackPath = path
+            Log.i(
+                tag,
+                "open sourcePath=$path playbackPath=$currentPlaybackPath mode=$mode pitch=$pitchShiftSemitones",
+            )
+            queueOrOpenPlaybackMedia(path, 0L, shouldResume = true)
+            result.success(snapshot())
+            return
+        }
+
+        if (isDisposed || mediaCacheExecutor.isShutdown) {
+            result.success(null)
+            return
+        }
+
+        stopPositionUpdates()
+        cancelPendingAudioOutputModeApply()
+        cancelPendingAudioOutputSwitchUnmute()
+        cancelPendingPitchShiftReapply()
+        restoreVolumeAfterAudioOutputSwitchMasking()
+        pendingPlaybackRequest = null
+        keepScreenOnRequested = false
+        currentPlaybackPath = null
+        playerOrNull?.stop()
+        syncKeepScreenOnState()
+
+        pendingOpenGeneration = generation
+        pendingOpenResult = result
+        val future =
+            try {
+                mediaCacheExecutor.submit {
+                    if (isDisposed || openGeneration.get() != generation) {
+                        return@submit
+                    }
+                    val resolvedPath =
+                        try {
+                            cacheContentUri(path, generation)
+                        } catch (_: CancellationException) {
+                            Log.i(
+                                tag,
+                                "content cache cancelled for $path generation=$generation",
+                            )
+                            return@submit
+                        } catch (error: Throwable) {
+                            if (isDisposed || openGeneration.get() != generation) {
+                                return@submit
+                            }
+                            Log.w(tag, "resolvePlaybackPath failed for $path", error)
+                            path
+                        }
+                    if (isDisposed || openGeneration.get() != generation) {
+                        return@submit
+                    }
+                    mainHandler.post {
+                        completeAsyncOpen(generation, path, resolvedPath)
+                    }
+                }
+            } catch (error: Throwable) {
+                pendingOpenGeneration = null
+                pendingOpenResult = null
+                result.error("native_player_error", handlePlaybackFailure(error), null)
+                return
+            }
+        pendingCacheFuture = future
+    }
+
+    private fun completeAsyncOpen(
+        generation: Long,
+        sourcePath: String,
+        resolvedPath: String,
+    ) {
+        if (
+            isDisposed ||
+            openGeneration.get() != generation ||
+            pendingOpenGeneration != generation
+        ) {
+            return
+        }
+        val result = pendingOpenResult
+        pendingOpenResult = null
+        pendingOpenGeneration = null
+        pendingCacheFuture = null
+        try {
+            currentPlaybackPath = resolvedPath
+            Log.i(
+                tag,
+                "open sourcePath=$sourcePath playbackPath=$resolvedPath mode=$requestedAudioOutputMode pitch=$pitchShiftSemitones",
+            )
+            queueOrOpenPlaybackMedia(resolvedPath, 0L, shouldResume = true)
+            result?.success(snapshot())
+        } catch (error: Throwable) {
+            stopPositionUpdates()
+            result?.error("native_player_error", handlePlaybackFailure(error), null)
+        }
     }
 
     private fun queueOrOpenPlaybackMedia(
@@ -644,6 +826,9 @@ class NativeKtvPlayerHost(
         }
         if (!shouldResume) {
             activePlayer.pause()
+            stopPositionUpdates()
+        } else {
+            startPositionUpdates()
         }
         syncKeepScreenOnState()
         videoLayout?.let { attachPlayerViews(it, reason = "openPlaybackMedia") }
@@ -706,6 +891,9 @@ class NativeKtvPlayerHost(
     }
 
     private fun clearMedia() {
+        openGeneration.incrementAndGet()
+        cancelPendingOpen()
+        stopPositionUpdates()
         cancelPendingAudioOutputModeApply()
         cancelPendingAudioOutputSwitchUnmute()
         cancelPendingPitchShiftReapply()
@@ -715,6 +903,7 @@ class NativeKtvPlayerHost(
         player.stop()
         playbackCompleted = false
         playbackError = null
+        currentMediaPath = null
         currentPlaybackPath = null
         lastKnownPositionMs = 0L
         lastKnownDurationMs = 0L
@@ -1195,49 +1384,295 @@ class NativeKtvPlayerHost(
         require(file.exists()) { "本地视频文件不存在：$path" }
     }
 
-    private fun resolvePlaybackPath(path: String): String? {
-        if (!path.startsWith("content://")) {
-            return path
-        }
-
-        return try {
-            cacheContentUri(path)
-        } catch (error: Throwable) {
-            Log.w(tag, "resolvePlaybackPath failed for $path", error)
-            path
+    private fun ensureNotCancelled(generation: Long) {
+        if (isDisposed || openGeneration.get() != generation || Thread.currentThread().isInterrupted) {
+            throw CancellationException("open generation $generation cancelled")
         }
     }
 
-    private fun cacheContentUri(path: String): String {
+    private fun cacheContentUri(
+        path: String,
+        generation: Long,
+    ): String {
+        ensureNotCancelled(generation)
         val uri = Uri.parse(path)
-        val cacheDir = File(applicationContext.cacheDir, "picked_media").also {
-            if (!it.exists()) {
-                it.mkdirs()
+        val cacheDir =
+            File(applicationContext.cacheDir, pickedMediaCacheDirName).also { dir ->
+                if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
+                    throw IOException("无法创建缓存目录：${dir.absolutePath}")
+                }
             }
+        val canonicalCacheDir = cacheDir.canonicalFile
+        val metadata = resolveContentMetadata(uri)
+        val cacheFileName = buildCacheFileName(path, metadata)
+        val outputFile = File(cacheDir, cacheFileName)
+        val outputCanonical = outputFile.canonicalFile
+        check(outputCanonical.parentFile == canonicalCacheDir) {
+            "非法缓存文件路径：$cacheFileName"
+        }
+        val tempFile = File(cacheDir, "$cacheFileName.part")
+        val tempCanonical = tempFile.canonicalFile
+        check(tempCanonical.parentFile == canonicalCacheDir) {
+            "非法临时缓存文件路径：$cacheFileName.part"
         }
 
-        val fileName = resolveDisplayName(uri)?.takeIf { it.isNotBlank() } ?: "picked_video"
-        val outputFile = File(cacheDir, fileName)
-        applicationContext.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(outputFile).use { output ->
-                input.copyTo(output)
+        val activePath = currentPlaybackPath?.let { runCatching { File(it).canonicalPath }.getOrNull() }
+        val protectedPaths =
+            buildSet {
+                add(outputCanonical.path)
+                if (activePath != null) {
+                    add(activePath)
+                }
             }
-        } ?: error("无法读取所选视频")
-        return outputFile.absolutePath
+
+        val cachedSizeMatches =
+            outputFile.isFile &&
+                outputFile.length() > 0L &&
+                (metadata.sizeBytes == null || outputFile.length() == metadata.sizeBytes)
+        if (cachedSizeMatches) {
+            outputFile.setLastModified(System.currentTimeMillis())
+            prunePickedMediaCache(cacheDir, protectedPaths)
+            Log.i(
+                tag,
+                "content cache hit name=${outputFile.name} bytes=${outputFile.length()}",
+            )
+            return outputFile.absolutePath
+        }
+
+        if (tempFile.exists()) {
+            tempFile.delete()
+        }
+        val writeProtectedPaths =
+            buildSet {
+                addAll(protectedPaths)
+                add(tempCanonical.path)
+            }
+        var renamed = false
+        try {
+            ensureNotCancelled(generation)
+            applicationContext.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    val buffer = ByteArray(cacheCopyBufferBytes)
+                    while (true) {
+                        ensureNotCancelled(generation)
+                        val bytesRead = input.read(buffer)
+                        if (bytesRead < 0) {
+                            break
+                        }
+                        if (bytesRead > 0) {
+                            output.write(buffer, 0, bytesRead)
+                        }
+                    }
+                    output.flush()
+                }
+            } ?: error("无法读取所选视频")
+
+            ensureNotCancelled(generation)
+            if (!tempFile.renameTo(outputFile)) {
+                if (outputFile.exists()) {
+                    outputFile.delete()
+                }
+                if (!tempFile.renameTo(outputFile)) {
+                    throw IOException("无法提交缓存文件：${outputFile.absolutePath}")
+                }
+            }
+            renamed = true
+            outputFile.setLastModified(System.currentTimeMillis())
+            prunePickedMediaCache(cacheDir, writeProtectedPaths)
+            Log.i(
+                tag,
+                "content cache write name=${outputFile.name} bytes=${outputFile.length()}",
+            )
+            return outputFile.absolutePath
+        } finally {
+            if (!renamed && tempFile.exists()) {
+                tempFile.delete()
+            }
+        }
     }
 
-    private fun resolveDisplayName(uri: Uri): String? {
-        val projection = arrayOf(OpenableColumns.DISPLAY_NAME)
-        applicationContext.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
-            if (!cursor.moveToFirst()) {
-                return null
+    private fun prunePickedMediaCache(
+        cacheDir: File,
+        protectedCanonicalPaths: Set<String>,
+    ) {
+        val files = cacheDir.listFiles()?.filter { it.isFile } ?: return
+        val entries = mutableListOf<CacheEntry>()
+        for (file in files) {
+            val canonicalPath = runCatching { file.canonicalPath }.getOrNull() ?: continue
+            if (file.name.endsWith(".part")) {
+                if (canonicalPath !in protectedCanonicalPaths) {
+                    file.delete()
+                }
+                continue
             }
-            val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (index >= 0 && !cursor.isNull(index)) {
-                return cursor.getString(index)
+            entries +=
+                CacheEntry(
+                    file = file,
+                    canonicalPath = canonicalPath,
+                    length = file.length().coerceAtLeast(0L),
+                    lastModified = file.lastModified(),
+                )
+        }
+
+        var totalBytes = entries.sumOf { it.length }
+        var totalFiles = entries.size
+        if (totalBytes <= maxPickedMediaCacheBytes && totalFiles <= maxPickedMediaCacheFiles) {
+            return
+        }
+
+        val sortedOldestFirst =
+            entries.sortedWith(compareBy<CacheEntry>({ it.lastModified }, { it.canonicalPath }))
+        var evictedFiles = 0
+        var evictedBytes = 0L
+        for (entry in sortedOldestFirst) {
+            if (totalBytes <= maxPickedMediaCacheBytes && totalFiles <= maxPickedMediaCacheFiles) {
+                break
+            }
+            if (entry.canonicalPath in protectedCanonicalPaths) {
+                continue
+            }
+            if (entry.file.delete() || !entry.file.exists()) {
+                totalBytes -= entry.length
+                totalFiles -= 1
+                evictedFiles += 1
+                evictedBytes += entry.length
             }
         }
-        return null
+        if (evictedFiles > 0) {
+            Log.i(
+                tag,
+                "pruned picked_media cache evictedFiles=$evictedFiles evictedBytes=$evictedBytes remainingFiles=$totalFiles remainingBytes=$totalBytes",
+            )
+        }
+    }
+
+    private fun resolveContentMetadata(uri: Uri): ContentMetadata {
+        var displayName: String? = null
+        var sizeBytes: Long? = null
+        runCatching {
+            val projection = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+            applicationContext.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                        displayName = cursor.getString(nameIndex)
+                    }
+                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                        sizeBytes = cursor.getLong(sizeIndex).takeIf { it >= 0L }
+                    }
+                }
+            }
+        }.onFailure { error ->
+            Log.w(tag, "Unable to query openable metadata for $uri", error)
+        }
+
+        val lastModifiedMs =
+            runCatching {
+                val projection = arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                applicationContext.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                    if (!cursor.moveToFirst()) {
+                        return@use null
+                    }
+                    val index = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    if (index >= 0 && !cursor.isNull(index)) {
+                        cursor.getLong(index).takeIf { it >= 0L }
+                    } else {
+                        null
+                    }
+                }
+            }.getOrNull()
+
+        return ContentMetadata(
+            displayName = displayName,
+            sizeBytes = sizeBytes,
+            lastModifiedMs = lastModifiedMs,
+        )
+    }
+
+    private fun buildCacheFileName(
+        path: String,
+        metadata: ContentMetadata,
+    ): String {
+        val keyMaterial =
+            buildString {
+                append(path)
+                append('\n')
+                append(metadata.sizeBytes ?: -1L)
+                append('\n')
+                append(metadata.lastModifiedMs ?: -1L)
+            }
+        val digest = sha256Hex(keyMaterial)
+        val safeName = sanitizeDisplayName(metadata.displayName)
+        return "${digest}_$safeName"
+    }
+
+    private fun sha256Hex(value: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        val hex = StringBuilder(bytes.size * 2)
+        for (byte in bytes) {
+            val unsigned = byte.toInt() and 0xFF
+            hex.append("0123456789abcdef"[unsigned ushr 4])
+            hex.append("0123456789abcdef"[unsigned and 0x0F])
+        }
+        return hex.toString()
+    }
+
+    private fun sanitizeDisplayName(rawName: String?): String {
+        if (rawName.isNullOrBlank()) {
+            return "picked_video"
+        }
+        val baseName = rawName.substringAfterLast('/').substringAfterLast('\\')
+        var cleaned = baseName.replace(illegalFileNameCharsRegex, "_")
+        while (cleaned.contains("..")) {
+            cleaned = cleaned.replace("..", "_")
+        }
+        cleaned = cleaned.trim { it == '.' || it.isWhitespace() }
+        if (cleaned.isEmpty()) {
+            return "picked_video"
+        }
+        return truncateUtf8FileName(cleaned, maxSanitizedFileNameBytes)
+    }
+
+    private fun truncateUtf8FileName(
+        fileName: String,
+        maxBytes: Int,
+    ): String {
+        if (fileName.toByteArray(Charsets.UTF_8).size <= maxBytes) {
+            return fileName
+        }
+        val dotIndex = fileName.lastIndexOf('.')
+        val extension =
+            if (dotIndex > 0) {
+                val candidate = fileName.substring(dotIndex)
+                if (
+                    safeExtensionRegex.matches(candidate) &&
+                    candidate.toByteArray(Charsets.UTF_8).size <= maxSanitizedExtensionBytes
+                ) {
+                    candidate
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            }
+        val stem = if (extension.isNotEmpty()) fileName.substring(0, dotIndex) else fileName
+        val maxStemBytes = maxBytes - extension.toByteArray(Charsets.UTF_8).size
+        val builder = StringBuilder()
+        var usedBytes = 0
+        for (ch in stem) {
+            val charBytes = ch.toString().toByteArray(Charsets.UTF_8).size
+            if (usedBytes + charBytes > maxStemBytes) {
+                break
+            }
+            builder.append(ch)
+            usedBytes += charBytes
+        }
+        val truncatedStem = builder.toString().trim { it == '.' || it.isWhitespace() }
+        if (truncatedStem.isEmpty()) {
+            return "picked_video$extension"
+        }
+        return "$truncatedStem$extension"
     }
 
     private fun parseAudioOutputMode(mode: String?): AudioOutputMode {

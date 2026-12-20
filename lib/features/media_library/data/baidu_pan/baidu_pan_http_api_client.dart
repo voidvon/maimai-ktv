@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../cloud/file_cloud_playback_cache_support.dart';
 import 'baidu_pan_api_client.dart';
 import 'baidu_pan_auth_repository.dart';
 import 'baidu_pan_models.dart';
@@ -10,7 +11,7 @@ class BaiduPanHttpApiClient implements BaiduPanApiClient {
     required BaiduPanAuthRepository authRepository,
     HttpClient? httpClient,
   }) : _authRepository = authRepository,
-       _httpClient = httpClient ?? HttpClient();
+       _httpClient = httpClient ?? configureCloudHttpClient(HttpClient());
 
   static const String _uinfoEndpoint =
       'https://pan.baidu.com/rest/2.0/xpan/nas';

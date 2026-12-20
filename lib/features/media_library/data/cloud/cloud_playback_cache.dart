@@ -21,20 +21,46 @@ class CloudDownloadPausedException implements Exception {
 class CloudDownloadCancellationToken {
   bool _isCancelled = false;
   bool _isPaused = false;
+  final Set<void Function()> _listeners = <void Function()>{};
 
   bool get isCancelled => _isCancelled;
   bool get isPaused => _isPaused;
 
+  void addListener(void Function() listener) {
+    if (_isCancelled || _isPaused) {
+      listener();
+      return;
+    }
+    _listeners.add(listener);
+  }
+
+  void removeListener(void Function() listener) {
+    _listeners.remove(listener);
+  }
+
   void pause() {
-    if (_isCancelled) {
+    if (_isCancelled || _isPaused) {
       return;
     }
     _isPaused = true;
+    _notifyListeners();
   }
 
   void cancel() {
+    if (_isCancelled) {
+      return;
+    }
     _isCancelled = true;
     _isPaused = false;
+    _notifyListeners();
+  }
+
+  void _notifyListeners() {
+    final List<void Function()> snapshot = _listeners.toList(growable: false);
+    _listeners.clear();
+    for (final void Function() listener in snapshot) {
+      listener();
+    }
   }
 
   void throwIfCancelled() {

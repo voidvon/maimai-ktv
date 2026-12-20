@@ -143,28 +143,30 @@ class SmbClient {
         start: existingBytes,
       );
       int receivedBytes = existingBytes;
-      final IOSink sink = targetFile.openWrite(
-        mode: existingBytes > 0 ? FileMode.append : FileMode.write,
+      final RandomAccessFile writer = await targetFile.open(
+        mode: existingBytes > 0 ? FileMode.writeOnlyAppend : FileMode.write,
       );
       try {
         await for (final List<int> chunk in stream) {
           cancellationToken?.throwIfCancelled();
-          sink.add(chunk);
+          await writer.writeFrom(chunk);
           receivedBytes += chunk.length;
           if (meta.size > 0) {
             onProgress?.call((receivedBytes / meta.size).clamp(0, 1));
           }
         }
-        await sink.flush();
+        cancellationToken?.throwIfCancelled();
+        await writer.flush();
       } finally {
-        await sink.close();
+        await writer.close();
       }
       if (meta.size > 0 && receivedBytes != meta.size) {
         throw SmbException('SMB 文件下载不完整：$receivedBytes / ${meta.size} 字节');
       }
       onProgress?.call(1);
     } catch (error) {
-      if (error is CloudDownloadCancelledException) {
+      if (error is CloudDownloadCancelledException ||
+          error is CloudDownloadPausedException) {
         rethrow;
       }
       throw _wrapError('下载 SMB 文件失败', error);

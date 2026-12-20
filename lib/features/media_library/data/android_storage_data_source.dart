@@ -101,6 +101,10 @@ class AndroidStorageDataSource {
           mediaPath: (map['filePath'] as String?) ?? '',
           fileName: (map['fileName'] as String?) ?? '',
           extension: (map['extension'] as String?) ?? '',
+          languages: _parseStringList(map['languages']),
+          tags: _parseStringList(map['tags']),
+          fileSize: (map['fileSize'] as num?)?.toInt() ?? 0,
+          modifiedAtMillis: (map['modifiedAtMillis'] as num?)?.toInt() ?? 0,
         ),
       );
     }
@@ -238,6 +242,10 @@ class AndroidLibrarySong {
     required this.mediaPath,
     required this.fileName,
     required this.extension,
+    this.languages = const <String>[],
+    this.tags = const <String>[],
+    this.fileSize = 0,
+    this.modifiedAtMillis = 0,
   });
 
   final String title;
@@ -245,4 +253,8 @@ class AndroidLibrarySong {
   final String mediaPath;
   final String fileName;
   final String extension;
+  final List<String> languages;
+  final List<String> tags;
+  final int fileSize;
+  final int modifiedAtMillis;
 }

@@ -81,7 +81,7 @@ class BaiduPanSettingsController
   @override
   Future<void> load() async {
     await super.load();
-    if (!isAuthorized && supportsQrLogin) {
+    if (!isDisposed && !isAuthorized && supportsQrLogin) {
       await ensureDeviceLoginSession(
         preserveErrorMessage: errorMessage != null,
       );
@@ -92,6 +92,9 @@ class BaiduPanSettingsController
     bool forceRefresh = false,
     bool preserveErrorMessage = false,
   }) async {
+    if (isDisposed) {
+      return;
+    }
     if (isAuthorized || !isAppConfigured || !supportsQrLogin) {
       _deviceLoginTimer?.cancel();
       _deviceCodeSession = null;
@@ -139,18 +142,18 @@ class BaiduPanSettingsController
     try {
       final BaiduPanDeviceCodeSession session = await _authRepository
           .createDeviceCodeSession();
-      if (generation != _deviceLoginGeneration || isAuthorized) {
+      if (isDisposed || generation != _deviceLoginGeneration || isAuthorized) {
         return;
       }
       _deviceCodeSession = session;
       _startDeviceLoginPolling();
     } catch (error) {
-      if (generation != _deviceLoginGeneration) {
+      if (isDisposed || generation != _deviceLoginGeneration) {
         return;
       }
       setErrorMessage('生成百度网盘登录二维码失败：$error');
     } finally {
-      if (generation == _deviceLoginGeneration) {
+      if (!isDisposed && generation == _deviceLoginGeneration) {
         _isPreparingDeviceLogin = false;
         notifyListeners();
       }
@@ -160,12 +163,15 @@ class BaiduPanSettingsController
   @override
   Future<void> logout() async {
     await super.logout();
-    if (!isAuthorized && supportsQrLogin) {
+    if (!isDisposed && !isAuthorized && supportsQrLogin) {
       await ensureDeviceLoginSession(forceRefresh: true);
     }
   }
 
   void _startDeviceLoginPolling() {
+    if (isDisposed) {
+      return;
+    }
     final BaiduPanDeviceCodeSession? session = _deviceCodeSession;
     if (session == null || session.isExpired) {
       return;
@@ -183,7 +189,7 @@ class BaiduPanSettingsController
     BaiduPanDeviceCodeSession session,
     Timer timer,
   ) async {
-    if (_isPollingDeviceLogin) {
+    if (isDisposed || _isPollingDeviceLogin) {
       return;
     }
     if (!identical(_deviceCodeSession, session)) {
@@ -202,13 +208,16 @@ class BaiduPanSettingsController
     try {
       final BaiduPanAuthToken? token = await _authRepository
           .loginWithDeviceCode(session.deviceCode);
-      if (token == null) {
+      if (isDisposed || token == null) {
         return;
       }
       timer.cancel();
       _deviceCodeSession = null;
       await applyAuthorizedToken(token);
     } catch (error) {
+      if (isDisposed) {
+        return;
+      }
       timer.cancel();
       _deviceCodeSession = null;
       setErrorMessage('百度网盘登录失败：$error');
@@ -220,6 +229,7 @@ class BaiduPanSettingsController
 
   @override
   void dispose() {
+    _deviceLoginGeneration += 1;
     _deviceLoginTimer?.cancel();
     super.dispose();
   }

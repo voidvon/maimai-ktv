@@ -23,6 +23,7 @@ class UpdateController extends ChangeNotifier {
   bool _isInitializing = false;
   bool _isChecking = false;
   bool _isOpeningUpdate = false;
+  bool _disposed = false;
 
   AppVersion? get currentVersion => _currentVersion;
   UpdateCheckResult? get lastResult => _lastResult;
@@ -62,16 +63,37 @@ class UpdateController extends ChangeNotifier {
     return result.message ?? '查看当前版本并检查新版本';
   }
 
+  @override
+  void notifyListeners() {
+    if (_disposed) {
+      return;
+    }
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
   Future<void> initialize() async {
-    if (_isInitializing || _currentVersion != null) {
+    if (_disposed || _isInitializing || _currentVersion != null) {
       return;
     }
     _isInitializing = true;
     _actionErrorMessage = null;
     notifyListeners();
     try {
-      _currentVersion = await _updateService.readCurrentVersion();
+      final AppVersion version = await _updateService.readCurrentVersion();
+      if (_disposed) {
+        return;
+      }
+      _currentVersion = version;
     } catch (error) {
+      if (_disposed) {
+        return;
+      }
       _actionErrorMessage = '读取版本信息失败：$error';
     } finally {
       _isInitializing = false;
@@ -80,7 +102,7 @@ class UpdateController extends ChangeNotifier {
   }
 
   Future<void> checkForUpdates() async {
-    if (_isChecking) {
+    if (_disposed || _isChecking) {
       return;
     }
     _isChecking = true;
@@ -90,6 +112,9 @@ class UpdateController extends ChangeNotifier {
       final UpdateCheckResult result = await _updateService.checkForUpdates(
         currentVersion: _currentVersion,
       );
+      if (_disposed) {
+        return;
+      }
       _currentVersion = result.currentVersion;
       _lastResult = result;
       _lastCheckedAt = DateTime.now();
@@ -101,7 +126,7 @@ class UpdateController extends ChangeNotifier {
 
   Future<void> openUpdate() async {
     final AppUpdateInfo? updateInfo = _lastResult?.updateInfo;
-    if (updateInfo == null || _isOpeningUpdate) {
+    if (_disposed || updateInfo == null || _isOpeningUpdate) {
       return;
     }
     _isOpeningUpdate = true;
@@ -109,10 +134,16 @@ class UpdateController extends ChangeNotifier {
     notifyListeners();
     try {
       final bool didOpen = await _platformAdapter.openUpdate(updateInfo);
+      if (_disposed) {
+        return;
+      }
       if (!didOpen) {
         _actionErrorMessage = '没有可用的更新入口';
       }
     } catch (error) {
+      if (_disposed) {
+        return;
+      }
       _actionErrorMessage = '打开更新入口失败：$error';
     } finally {
       _isOpeningUpdate = false;
@@ -121,7 +152,7 @@ class UpdateController extends ChangeNotifier {
   }
 
   Future<void> openReleasePage() async {
-    if (_isOpeningUpdate) {
+    if (_disposed || _isOpeningUpdate) {
       return;
     }
     _isOpeningUpdate = true;
@@ -129,10 +160,16 @@ class UpdateController extends ChangeNotifier {
     notifyListeners();
     try {
       final bool didOpen = await _platformAdapter.openReleasePage();
+      if (_disposed) {
+        return;
+      }
       if (!didOpen) {
         _actionErrorMessage = '无法打开发布页';
       }
     } catch (error) {
+      if (_disposed) {
+        return;
+      }
       _actionErrorMessage = '打开发布页失败：$error';
     } finally {
       _isOpeningUpdate = false;

@@ -35,9 +35,24 @@ class KtvPreviewCoordinator extends ChangeNotifier {
   Rect? _previewViewportRect;
   bool _didSchedulePreviewViewportSync = false;
   Orientation? _fullscreenEntryOrientation;
+  bool _disposed = false;
 
   bool get isPreviewFullscreen => _isPreviewFullscreen;
   Rect? get previewViewportRect => _previewViewportRect;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) {
+      return;
+    }
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
 
   Future<void> disposeCoordinator() async {
     if (_isPreviewFullscreen || _statusBarHiddenInLandscape == true) {
@@ -47,7 +62,7 @@ class KtvPreviewCoordinator extends ChangeNotifier {
   }
 
   void syncSystemStatusBarForOrientation(Orientation orientation) {
-    if (_isPreviewFullscreen) {
+    if (_disposed || _isPreviewFullscreen) {
       return;
     }
     final bool shouldHideStatusBar = orientation == Orientation.landscape;
@@ -68,12 +83,15 @@ class KtvPreviewCoordinator extends ChangeNotifier {
   }
 
   void schedulePreviewViewportSync() {
-    if (_didSchedulePreviewViewportSync) {
+    if (_disposed || _didSchedulePreviewViewportSync) {
       return;
     }
     _didSchedulePreviewViewportSync = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _didSchedulePreviewViewportSync = false;
+      if (_disposed) {
+        return;
+      }
       _syncPreviewViewportRect();
     });
   }
@@ -97,7 +115,7 @@ class KtvPreviewCoordinator extends ChangeNotifier {
     Orientation? entryOrientation,
     Orientation? restoredOrientation,
   }) async {
-    if (_isPreviewFullscreen == enabled) {
+    if (_disposed || _isPreviewFullscreen == enabled) {
       return;
     }
     if (enabled) {
@@ -112,7 +130,13 @@ class KtvPreviewCoordinator extends ChangeNotifier {
 
     if (enabled) {
       await _setPlatformFullscreenOrientation(enabled: true);
+      if (_disposed) {
+        return;
+      }
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      if (_disposed) {
+        return;
+      }
       await SystemChrome.setPreferredOrientations(<DeviceOrientation>[
         DeviceOrientation.landscapeLeft,
         DeviceOrientation.landscapeRight,
@@ -121,9 +145,15 @@ class KtvPreviewCoordinator extends ChangeNotifier {
     }
 
     await _setPlatformFullscreenOrientation(enabled: false);
+    if (_disposed) {
+      return;
+    }
     final Orientation? targetOrientation =
         restoredOrientation ?? _fullscreenEntryOrientation;
     await _restorePreferredOrientations(targetOrientation);
+    if (_disposed) {
+      return;
+    }
     _fullscreenEntryOrientation = null;
     if (targetOrientation != null) {
       syncSystemStatusBarForOrientation(targetOrientation);
@@ -147,10 +177,16 @@ class KtvPreviewCoordinator extends ChangeNotifier {
       DeviceOrientation.portraitDown,
     ]);
     await Future<void>.microtask(() {});
+    if (_disposed) {
+      return;
+    }
     await SystemChrome.setPreferredOrientations(<DeviceOrientation>[]);
   }
 
   void _syncPreviewViewportRect() {
+    if (_disposed) {
+      return;
+    }
     final BuildContext? stackContext = shellStackKey.currentContext;
     if (stackContext == null) {
       return;

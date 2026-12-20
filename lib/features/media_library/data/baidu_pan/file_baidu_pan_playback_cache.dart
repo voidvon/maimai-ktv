@@ -3,11 +3,12 @@ import 'dart:io';
 import 'package:path/path.dart' as path;
 
 import '../../../../core/models/song.dart';
+import '../cloud/cloud_playback_cache.dart';
+import '../cloud/file_cloud_playback_cache_support.dart';
 import '_baidu_pan_file_store_support.dart';
 import 'baidu_pan_auth_repository.dart';
 import 'baidu_pan_models.dart';
 import 'baidu_pan_playback_cache.dart';
-import '../cloud/cloud_playback_cache.dart';
 import 'baidu_pan_remote_data_source.dart';
 
 typedef BaiduPanFileDownloader =
@@ -24,38 +25,39 @@ class FileBaiduPanPlaybackCache implements BaiduPanPlaybackCache {
     required BaiduPanRemoteDataSource remoteDataSource,
     Future<Directory> Function()? cacheDirectoryProvider,
     BaiduPanFileDownloader? fileDownloader,
-    Duration expireAfter = const Duration(days: 7),
+    Duration expireAfter = kDefaultCloudCacheExpireAfter,
+    int maxCacheBytes = kDefaultCloudCacheMaxBytes,
+    Duration evictionInterval = kDefaultCloudCacheEvictionInterval,
   }) : _authRepository = authRepository,
        _remoteDataSource = remoteDataSource,
        _cacheDirectoryProvider =
            cacheDirectoryProvider ?? resolveBaiduPanCacheDirectory,
        _fileDownloader = fileDownloader ?? _defaultDownloadToFile,
-       _expireAfter = expireAfter;
+       _expireAfter = expireAfter,
+       _maxCacheBytes = maxCacheBytes,
+       _coordinator = CloudPlaybackCacheCoordinator<BaiduPanCachedMedia>(
+         evictionInterval: evictionInterval,
+       );
 
   final BaiduPanAuthRepository _authRepository;
   final BaiduPanRemoteDataSource _remoteDataSource;
   final Future<Directory> Function() _cacheDirectoryProvider;
   final BaiduPanFileDownloader _fileDownloader;
   final Duration _expireAfter;
-  final Map<String, Future<BaiduPanCachedMedia>> _pendingResolutions =
-      <String, Future<BaiduPanCachedMedia>>{};
+  final int _maxCacheBytes;
+  final CloudPlaybackCacheCoordinator<BaiduPanCachedMedia> _coordinator;
 
   @override
   Future<void> clearExpiredCache() async {
     final Directory directory = await _cacheDirectoryProvider();
-    if (!await directory.exists()) {
-      return;
-    }
-    final DateTime expireBefore = DateTime.now().subtract(_expireAfter);
-    await for (final FileSystemEntity entity in directory.list()) {
-      if (entity is! File) {
-        continue;
-      }
-      final DateTime lastModified = await entity.lastModified();
-      if (lastModified.isBefore(expireBefore)) {
-        await entity.delete();
-      }
-    }
+    await _coordinator.clearCache(
+      (Set<String> protectedPaths) => evictCloudPlaybackCache(
+        directory: directory,
+        expireAfter: _expireAfter,
+        maxCacheBytes: _maxCacheBytes,
+        protectedPaths: protectedPaths,
+      ),
+    );
   }
 
   @override
@@ -69,37 +71,51 @@ class FileBaiduPanPlaybackCache implements BaiduPanPlaybackCache {
     if (normalizedSourceSongId.isEmpty) {
       throw StateError('百度网盘歌曲 ${song.songId} 缺少 sourceSongId');
     }
-    final Future<BaiduPanCachedMedia>? existing =
-        _pendingResolutions[normalizedSourceSongId];
-    if (existing != null) {
-      return existing;
-    }
-    final Future<BaiduPanCachedMedia> future = _resolveInternal(
-      song: song,
-      sourceSongId: normalizedSourceSongId,
+    return _coordinator.resolve(
+      key: normalizedSourceSongId,
       onProgress: onProgress,
       cancellationToken: cancellationToken,
+      runner:
+          ({
+            required void Function(double progress) onProgress,
+            required CloudDownloadCancellationToken cancellationToken,
+            required void Function(String targetPath) protectPath,
+          }) => _resolveInternal(
+            song: song,
+            sourceSongId: normalizedSourceSongId,
+            onProgress: onProgress,
+            cancellationToken: cancellationToken,
+            protectPath: protectPath,
+          ),
     );
-    _pendingResolutions[normalizedSourceSongId] = future;
-    return future.whenComplete(() {
-      _pendingResolutions.remove(normalizedSourceSongId);
-    });
   }
 
   Future<BaiduPanCachedMedia> _resolveInternal({
     required Song song,
     required String sourceSongId,
-    void Function(double progress)? onProgress,
-    CloudDownloadCancellationToken? cancellationToken,
+    required void Function(double progress) onProgress,
+    required CloudDownloadCancellationToken cancellationToken,
+    required void Function(String targetPath) protectPath,
   }) async {
     final Directory directory = await _cacheDirectoryProvider();
-    cancellationToken?.throwIfCancelled();
-    final File? cachedFile = await _findCachedFile(
+    cancellationToken.throwIfCancelled();
+    final File? cachedFile = await findCloudCachedFile(
       directory: directory,
-      sourceSongId: sourceSongId,
+      prefix: _cacheFilePrefix(sourceSongId),
     );
     if (cachedFile != null) {
-      onProgress?.call(1);
+      protectPath(cachedFile.absolute.path);
+      await touchCachedFile(cachedFile);
+      await _coordinator.maybeEvict(
+        (Set<String> protectedPaths) => evictCloudPlaybackCache(
+          directory: directory,
+          expireAfter: _expireAfter,
+          maxCacheBytes: _maxCacheBytes,
+          protectedPaths: protectedPaths,
+        ),
+        protectedPath: cachedFile.absolute.path,
+      );
+      onProgress(1);
       return BaiduPanCachedMedia(
         localPath: cachedFile.path,
         displayName: song.title,
@@ -115,15 +131,28 @@ class FileBaiduPanPlaybackCache implements BaiduPanPlaybackCache {
     }
     final String accessToken = await _authRepository.getValidAccessToken();
 
-    final String cacheFileName = _buildCacheFileName(
-      sourceSongId: sourceSongId,
+    final String cacheFileName = buildCloudCacheFileName(
+      prefix: _cacheFilePrefix(sourceSongId),
       serverFilename: fileMeta.serverFilename,
-      remotePath: fileMeta.path,
+      fallbackPath: fileMeta.path,
+      maxBasenameLength: 64,
     );
     final File targetFile = File(path.join(directory.path, cacheFileName));
     final File tempFile = File('${targetFile.path}.part');
+    protectPath(targetFile.absolute.path);
 
     if (await targetFile.exists()) {
+      await touchCachedFile(targetFile);
+      await _coordinator.maybeEvict(
+        (Set<String> protectedPaths) => evictCloudPlaybackCache(
+          directory: directory,
+          expireAfter: _expireAfter,
+          maxCacheBytes: _maxCacheBytes,
+          protectedPaths: protectedPaths,
+        ),
+        protectedPath: targetFile.absolute.path,
+      );
+      onProgress(1);
       return BaiduPanCachedMedia(
         localPath: targetFile.path,
         displayName: song.title,
@@ -138,7 +167,7 @@ class FileBaiduPanPlaybackCache implements BaiduPanPlaybackCache {
         onProgress: onProgress,
         cancellationToken: cancellationToken,
       );
-      cancellationToken?.throwIfCancelled();
+      cancellationToken.throwIfCancelled();
       if (await targetFile.exists()) {
         await targetFile.delete();
       }
@@ -150,9 +179,17 @@ class FileBaiduPanPlaybackCache implements BaiduPanPlaybackCache {
       rethrow;
     } on CloudDownloadPausedException {
       rethrow;
-    } catch (_) {
-      rethrow;
     }
+
+    await _coordinator.maybeEvict(
+      (Set<String> protectedPaths) => evictCloudPlaybackCache(
+        directory: directory,
+        expireAfter: _expireAfter,
+        maxCacheBytes: _maxCacheBytes,
+        protectedPaths: protectedPaths,
+      ),
+      protectedPath: targetFile.absolute.path,
+    );
 
     return BaiduPanCachedMedia(
       localPath: targetFile.path,
@@ -161,73 +198,8 @@ class FileBaiduPanPlaybackCache implements BaiduPanPlaybackCache {
     );
   }
 
-  Future<File?> _findCachedFile({
-    required Directory directory,
-    required String sourceSongId,
-  }) async {
-    if (!await directory.exists()) {
-      return null;
-    }
-    final String prefix = _cacheFilePrefix(sourceSongId);
-    await for (final FileSystemEntity entity in directory.list()) {
-      if (entity is! File) {
-        continue;
-      }
-      final String name = path.basename(entity.path);
-      if (name.endsWith('.part')) {
-        continue;
-      }
-      if (name.startsWith(prefix)) {
-        return entity;
-      }
-    }
-    return null;
-  }
-
-  String _buildCacheFileName({
-    required String sourceSongId,
-    required String serverFilename,
-    required String remotePath,
-  }) {
-    final String extension = _resolveExtension(
-      serverFilename: serverFilename,
-      remotePath: remotePath,
-    );
-    final String basename = path
-        .basenameWithoutExtension(serverFilename)
-        .trim();
-    final String safeBasename = _sanitizeFileSegment(
-      basename.isEmpty ? 'media' : basename,
-    );
-    return '${_cacheFilePrefix(sourceSongId)}$safeBasename$extension';
-  }
-
-  String _resolveExtension({
-    required String serverFilename,
-    required String remotePath,
-  }) {
-    final String fromFilename = path.extension(serverFilename).trim();
-    if (fromFilename.isNotEmpty) {
-      return fromFilename.toLowerCase();
-    }
-    final String fromPath = path.extension(remotePath).trim();
-    if (fromPath.isNotEmpty) {
-      return fromPath.toLowerCase();
-    }
-    return '.mp4';
-  }
-
   String _cacheFilePrefix(String sourceSongId) {
-    return '${_sanitizeFileSegment(sourceSongId)}__';
-  }
-
-  String _sanitizeFileSegment(String value) {
-    final String sanitized = value.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
-    final String trimmed = sanitized.replaceAll(RegExp(r'_+'), '_').trim();
-    if (trimmed.isEmpty) {
-      return 'media';
-    }
-    return trimmed.length <= 64 ? trimmed : trimmed.substring(0, 64);
+    return '${sanitizeCloudCacheSegment(sourceSongId, maxLength: 64)}__';
   }
 
   Uri _appendAccessToken(String dlink, String accessToken) {
@@ -246,59 +218,88 @@ class FileBaiduPanPlaybackCache implements BaiduPanPlaybackCache {
     void Function(double progress)? onProgress,
     CloudDownloadCancellationToken? cancellationToken,
   }) async {
-    final HttpClient client = HttpClient();
+    final HttpClient client = configureCloudHttpClient(HttpClient());
     try {
       await targetFile.parent.create(recursive: true);
-      int receivedBytes = 0;
-      if (await targetFile.exists()) {
-        receivedBytes = await targetFile.length();
-      }
-      final HttpClientRequest request = await client.getUrl(uri);
-      request.followRedirects = true;
-      request.maxRedirects = 5;
-      request.headers.set(HttpHeaders.userAgentHeader, 'pan.baidu.com');
-      if (receivedBytes > 0) {
-        request.headers.set(HttpHeaders.rangeHeader, 'bytes=$receivedBytes-');
-      }
-      final HttpClientResponse response = await request.close();
-      if (response.statusCode != HttpStatus.ok &&
-          response.statusCode != HttpStatus.partialContent) {
-        if (response.statusCode == HttpStatus.unauthorized) {
-          throw const BaiduPanUnauthorizedException();
+      for (int attempt = 0; attempt < 2; attempt++) {
+        cancellationToken?.throwIfCancelled();
+        int receivedBytes = 0;
+        if (await targetFile.exists()) {
+          receivedBytes = await targetFile.length();
         }
-        if (response.statusCode == HttpStatus.forbidden) {
-          throw const BaiduPanDownloadForbiddenException();
+        final HttpClientRequest request = await client.getUrl(uri);
+        request.followRedirects = true;
+        request.maxRedirects = 5;
+        request.headers.set(HttpHeaders.userAgentHeader, 'pan.baidu.com');
+        if (receivedBytes > 0) {
+          request.headers.set(HttpHeaders.rangeHeader, 'bytes=$receivedBytes-');
         }
-        if (response.statusCode == HttpStatus.notFound) {
-          throw const BaiduPanFileNotFoundException();
-        }
-        throw HttpException('百度网盘下载失败: ${response.statusCode}', uri: uri);
-      }
-      final bool isPartial = response.statusCode == HttpStatus.partialContent;
-      if (!isPartial && receivedBytes > 0) {
-        await targetFile.delete();
-        receivedBytes = 0;
-      }
-      final IOSink sink = targetFile.openWrite(
-        mode: receivedBytes > 0 ? FileMode.writeOnlyAppend : FileMode.write,
-      );
-      final int totalBytes = response.contentLength > 0
-          ? response.contentLength + receivedBytes
-          : response.contentLength;
-      try {
-        if (totalBytes > 0) {
-          onProgress?.call(receivedBytes / totalBytes);
-        }
-        await for (final List<int> chunk in response) {
-          cancellationToken?.throwIfCancelled();
-          sink.add(chunk);
-          receivedBytes += chunk.length;
-          if (totalBytes > 0) {
-            onProgress?.call(receivedBytes / totalBytes);
+        final HttpClientResponse response = await request.close();
+        if (response.statusCode == HttpStatus.requestedRangeNotSatisfiable &&
+            receivedBytes > 0 &&
+            attempt == 0) {
+          await response.drain<void>();
+          if (await targetFile.exists()) {
+            await targetFile.delete();
           }
+          continue;
         }
-      } finally {
-        await sink.close();
+        if (response.statusCode != HttpStatus.ok &&
+            response.statusCode != HttpStatus.partialContent) {
+          await response.drain<void>();
+          if (response.statusCode == HttpStatus.unauthorized) {
+            throw const BaiduPanUnauthorizedException();
+          }
+          if (response.statusCode == HttpStatus.forbidden) {
+            throw const BaiduPanDownloadForbiddenException();
+          }
+          if (response.statusCode == HttpStatus.notFound) {
+            throw const BaiduPanFileNotFoundException();
+          }
+          throw HttpException('百度网盘下载失败: ${response.statusCode}', uri: uri);
+        }
+        final bool isPartial =
+            response.statusCode == HttpStatus.partialContent &&
+            receivedBytes > 0;
+        if (!isPartial && receivedBytes > 0) {
+          await targetFile.delete();
+          receivedBytes = 0;
+        }
+        final int responseContentLength = response.contentLength;
+        final int totalBytes = responseContentLength >= 0
+            ? responseContentLength + receivedBytes
+            : -1;
+        final RandomAccessFile writer = await targetFile.open(
+          mode: isPartial ? FileMode.writeOnlyAppend : FileMode.write,
+        );
+        try {
+          if (totalBytes > 0) {
+            onProgress?.call((receivedBytes / totalBytes).clamp(0, 1));
+          }
+          await for (final List<int> chunk in response) {
+            cancellationToken?.throwIfCancelled();
+            await writer.writeFrom(chunk);
+            receivedBytes += chunk.length;
+            if (totalBytes > 0) {
+              onProgress?.call((receivedBytes / totalBytes).clamp(0, 1));
+            }
+          }
+          cancellationToken?.throwIfCancelled();
+          await writer.flush();
+        } finally {
+          await writer.close();
+        }
+        if (totalBytes > 0 && receivedBytes != totalBytes) {
+          if (receivedBytes > totalBytes && await targetFile.exists()) {
+            await targetFile.delete();
+          }
+          throw HttpException(
+            '百度网盘下载不完整: $receivedBytes / $totalBytes 字节',
+            uri: uri,
+          );
+        }
+        onProgress?.call(1);
+        return;
       }
     } finally {
       client.close(force: true);

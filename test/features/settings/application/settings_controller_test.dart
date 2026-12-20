@@ -124,6 +124,28 @@ void main() {
     expect(await pendingResult, isNull);
     expect(controller.isPickingDirectory, isFalse);
   });
+
+  test('dispose during in-flight pickDirectory completes safely', () async {
+    final Completer<List<XFile>> pickCompleter = Completer<List<XFile>>();
+    final _FakePickerScanDirectoryDataSource dataSource =
+        _FakePickerScanDirectoryDataSource(
+          pickedFilesFuture: pickCompleter.future,
+        );
+    final SettingsController controller = SettingsController(
+      mediaLibraryRepository: MediaLibraryRepository(
+        scanDirectoryDataSource: dataSource,
+        mediaIndexStore: FakeMediaIndexStore(),
+      ),
+      usesImportedLocalLibrary: true,
+    );
+
+    final Future<String?> pendingResult = controller.pickDirectory();
+    controller.dispose();
+
+    pickCompleter.complete(<XFile>[XFile('/tmp/Singer - Song.dat')]);
+    expect(await pendingResult, isNull);
+    expect(dataSource.importedFiles, isNull);
+  });
 }
 
 class _FakePickerScanDirectoryDataSource extends ScanDirectoryDataSource {

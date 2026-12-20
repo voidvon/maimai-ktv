@@ -92,6 +92,17 @@ if [[ $split_per_abi -eq 1 ]]; then
   flutter_build_args+=(--split-per-abi)
 fi
 
+for var_name in \
+  BAIDU_PAN_APP_ID \
+  BAIDU_PAN_APP_KEY \
+  BAIDU_PAN_SECRET_KEY \
+  BAIDU_PAN_SIGN_KEY; do
+  var_value="${!var_name:-}"
+  if [[ -n "$var_value" ]]; then
+    flutter_build_args+=("--dart-define=${var_name}=${var_value}")
+  fi
+done
+
 echo "==> Building Android APK"
 (cd "$repo_root" && flutter "${flutter_build_args[@]}")
 

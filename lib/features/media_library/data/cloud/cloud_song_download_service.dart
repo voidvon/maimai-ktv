@@ -250,6 +250,10 @@ class CloudSongDownloadService {
           savedAtMillis: DateTime.now().millisecondsSinceEpoch,
         ),
       );
+      await _removeRedundantCacheFile(
+        sourceFile: sourceFile,
+        savedFile: savedFile,
+      );
     } on CloudDownloadCancelledException {
       if (await destination.tempFile.exists()) {
         await destination.tempFile.delete();
@@ -412,6 +416,32 @@ class CloudSongDownloadService {
           await destinationFile.delete();
         }
       }
+    }
+  }
+
+  Future<void> _removeRedundantCacheFile({
+    required File sourceFile,
+    required File savedFile,
+  }) async {
+    final String sourcePath = await _canonicalPath(sourceFile);
+    final String savedPath = await _canonicalPath(savedFile);
+    if (sourcePath == savedPath) {
+      return;
+    }
+    try {
+      if (await sourceFile.exists()) {
+        await sourceFile.delete();
+      }
+    } on FileSystemException {
+      // Best-effort cleanup; ignore locked/in-use files (e.g., on Windows).
+    }
+  }
+
+  Future<String> _canonicalPath(File file) async {
+    try {
+      return await file.resolveSymbolicLinks();
+    } on FileSystemException {
+      return path.normalize(file.absolute.path);
     }
   }
 

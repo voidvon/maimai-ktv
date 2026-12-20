@@ -93,4 +93,28 @@ void main() {
       expect(buildDownloadErrorSummary(null, fallback: '下载失败'), '下载失败');
     });
   });
+
+  group('classifyDownloadError', () {
+    test('maps download error messages to typed error kinds', () {
+      expect(classifyDownloadError(null), DownloadErrorKind.none);
+      expect(classifyDownloadError('   '), DownloadErrorKind.none);
+      expect(
+        classifyDownloadError('BaiduPanUnauthorizedException: 百度网盘未授权'),
+        DownloadErrorKind.authExpired,
+      );
+      expect(classifyDownloadError('下载失败: 503'), DownloadErrorKind.retryable);
+      expect(
+        classifyDownloadError('StateError: 缺少可下载 dlink'),
+        DownloadErrorKind.fileUnavailable,
+      );
+      expect(
+        classifyDownloadError('StateError: 下载服务未启用'),
+        DownloadErrorKind.serviceUnavailable,
+      );
+      expect(
+        classifyDownloadError('StateError: unexpected failure'),
+        DownloadErrorKind.unknown,
+      );
+    });
+  });
 }

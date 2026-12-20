@@ -21,6 +21,7 @@ class SmbSettingsController extends ChangeNotifier {
   final SmbCredentialStore _credentialStore;
   final SmbClient _client;
 
+  bool _disposed = false;
   SmbSourceConfig? _config;
   bool _hasPassword = false;
   bool _isLoading = false;
@@ -296,5 +297,19 @@ class SmbSettingsController extends ChangeNotifier {
       throw const SmbException('歌曲目录不能包含 ..');
     }
     return segments.isEmpty ? '/' : '/${segments.join('/')}';
+  }
+
+  @override
+  void notifyListeners() {
+    if (_disposed) {
+      return;
+    }
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 }

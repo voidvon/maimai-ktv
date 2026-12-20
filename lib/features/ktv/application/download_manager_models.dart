@@ -3,6 +3,15 @@ import '../../../core/models/song.dart';
 
 enum DownloadTaskStatus { downloading, paused, failed }
 
+enum DownloadErrorKind {
+  none,
+  authExpired,
+  retryable,
+  fileUnavailable,
+  serviceUnavailable,
+  unknown,
+}
+
 final RegExp _retryableHttpStatusPattern = RegExp(
   r'(?:下载失败|接口返回异常):\s*(\d{3})',
 );
@@ -245,19 +254,16 @@ bool isAuthorizationDownloadErrorMessage(String? errorMessage) {
   return false;
 }
 
-String buildDownloadErrorSummary(
-  String? errorMessage, {
-  String fallback = '下载失败',
-}) {
+DownloadErrorKind classifyDownloadError(String? errorMessage) {
   final String normalized = errorMessage?.trim() ?? '';
   if (normalized.isEmpty) {
-    return fallback;
+    return DownloadErrorKind.none;
   }
   if (isAuthorizationDownloadErrorMessage(normalized)) {
-    return '登录已失效，请重新登录';
+    return DownloadErrorKind.authExpired;
   }
   if (isRetryableDownloadErrorMessage(normalized)) {
-    return '下载失败，请稍后重试';
+    return DownloadErrorKind.retryable;
   }
 
   final String lower = normalized.toLowerCase();
@@ -265,13 +271,26 @@ String buildDownloadErrorSummary(
       lower.contains('baidupandownloadforbiddenexception') ||
       lower.contains('filenotfound') ||
       lower.contains('文件不存在')) {
-    return '下载失败，文件不可用';
+    return DownloadErrorKind.fileUnavailable;
   }
   if (lower.contains('下载服务未启用')) {
-    return '下载失败，下载服务不可用';
+    return DownloadErrorKind.serviceUnavailable;
   }
 
-  return fallback;
+  return DownloadErrorKind.unknown;
+}
+
+String buildDownloadErrorSummary(
+  String? errorMessage, {
+  String fallback = '下载失败',
+}) {
+  return switch (classifyDownloadError(errorMessage)) {
+    DownloadErrorKind.none || DownloadErrorKind.unknown => fallback,
+    DownloadErrorKind.authExpired => '登录已失效，请重新登录',
+    DownloadErrorKind.retryable => '下载失败，请稍后重试',
+    DownloadErrorKind.fileUnavailable => '下载失败，文件不可用',
+    DownloadErrorKind.serviceUnavailable => '下载失败，下载服务不可用',
+  };
 }
 
 class DownloadedSongItem {

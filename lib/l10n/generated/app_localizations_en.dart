@@ -668,4 +668,115 @@ class AppLocalizationsEn extends AppLocalizations {
   String saveQrFailed(Object error) {
     return 'Could not save QR code: $error';
   }
+
+  @override
+  String get updateChecking => 'Checking for updates';
+
+  @override
+  String get updateReadingVersion => 'Reading version information';
+
+  @override
+  String currentVersionLabel(String version) {
+    return 'Current version $version';
+  }
+
+  @override
+  String newVersionAvailable(String version) {
+    return 'New version available: $version';
+  }
+
+  @override
+  String get updatePlatformUnavailable =>
+      'No update is available for this platform yet';
+
+  @override
+  String get updatePackageMissing =>
+      'A new version is available, but no package is provided for this platform yet';
+
+  @override
+  String get downloadAndInstall => 'Download and install';
+
+  @override
+  String get goToUpdate => 'Go to update';
+
+  @override
+  String get updateActionNoEntry => 'No update option is available';
+
+  @override
+  String get updateActionCannotOpenReleasePage =>
+      'Could not open the release page';
+
+  @override
+  String updateActionReadVersionFailed(String error) {
+    return 'Failed to read version information: $error';
+  }
+
+  @override
+  String updateActionOpenUpdateFailed(String error) {
+    return 'Failed to open the update link: $error';
+  }
+
+  @override
+  String updateActionOpenReleasePageFailed(String error) {
+    return 'Failed to open the release page: $error';
+  }
+
+  @override
+  String get downloadPhaseQueued => 'Queued for download';
+
+  @override
+  String get downloadPhasePreparing => 'Preparing download';
+
+  @override
+  String get downloadPhaseCaching => 'Caching cloud file';
+
+  @override
+  String get downloadPhaseCacheComplete => 'Cache complete';
+
+  @override
+  String get downloadPhaseSaving => 'Saving locally';
+
+  @override
+  String get downloadPhaseResuming => 'Resuming download';
+
+  @override
+  String get downloadPhaseResumingSave => 'Resuming local save';
+
+  @override
+  String get downloadPhasePausedWaiting => 'Paused, waiting to resume';
+
+  @override
+  String get downloadPhaseCachePaused => 'Cache paused';
+
+  @override
+  String get downloadPhaseFailedRetry => 'Download failed. Tap resume to retry';
+
+  @override
+  String get downloadErrorAuthExpired =>
+      'Session expired. Please sign in again.';
+
+  @override
+  String get downloadErrorRetryLater =>
+      'Download failed. Please try again later.';
+
+  @override
+  String get downloadErrorFileUnavailable =>
+      'Download failed. File unavailable.';
+
+  @override
+  String get downloadErrorServiceUnavailable =>
+      'Download failed. Service unavailable.';
+
+  @override
+  String get qrSessionMissing =>
+      'QR code session expired. Please refresh the QR code.';
+
+  @override
+  String get qrExportFailed => 'Could not export the QR code image.';
+
+  @override
+  String get unknownSong => 'Unknown song';
+
+  @override
+  String get unknownArtist => 'Unknown artist';
 }

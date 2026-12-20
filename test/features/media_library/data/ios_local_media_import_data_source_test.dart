@@ -6,7 +6,8 @@ import 'package:maimai_ktv/features/media_library/data/ios_local_media_import_da
 
 void main() {
   test('iosImportTypeGroup allows all files for iOS document picker', () {
-    final XTypeGroup typeGroup = IosLocalMediaImportDataSource.iosImportTypeGroup;
+    final XTypeGroup typeGroup =
+        IosLocalMediaImportDataSource.iosImportTypeGroup;
 
     expect(typeGroup.allowsAny, isTrue);
     expect(typeGroup.uniformTypeIdentifiers, isNull);

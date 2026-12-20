@@ -215,14 +215,17 @@ class UpdateManifestClient {
   }
 
   static Future<String> _defaultLoader(Uri uri) async {
-    final HttpClient httpClient = HttpClient();
+    final HttpClient httpClient = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20)
+      ..idleTimeout = const Duration(seconds: 30);
     try {
       final HttpClientRequest request = await httpClient.getUrl(uri);
       final HttpClientResponse response = await request.close();
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        await response.drain<void>();
         throw UpdateManifestException('更新请求失败（HTTP ${response.statusCode}）');
       }
-      return response.transform(utf8.decoder).join();
+      return await response.transform(utf8.decoder).join();
     } finally {
       httpClient.close(force: true);
     }

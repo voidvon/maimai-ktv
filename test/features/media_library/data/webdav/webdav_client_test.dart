@@ -99,9 +99,115 @@ void main() {
       '/KTV/sub',
     ]);
   });
+
+  test('scanRoot reuses a single HttpClient across subdirectories', () async {
+    final HttpServer server = await HttpServer.bind(
+      InternetAddress.loopbackIPv4,
+      0,
+    );
+    addTearDown(() => server.close(force: true));
+    server.listen((HttpRequest request) async {
+      await request.drain<void>();
+      request.response.statusCode = HttpStatus.multiStatus;
+      request.response.headers.contentType = ContentType('application', 'xml');
+      if (request.uri.path == '/dav/KTV/') {
+        request.response.write(_rootListing);
+      } else if (request.uri.path == '/dav/KTV/sub/') {
+        request.response.write(_subdirectoryListing);
+      } else {
+        request.response.statusCode = HttpStatus.notFound;
+      }
+      await request.response.close();
+    });
+
+    int factoryCalls = 0;
+    final WebDavClient client = _buildClient(
+      server.port,
+      httpClientFactory: () {
+        factoryCalls += 1;
+        return HttpClient();
+      },
+    );
+
+    final List<WebDavRemoteFile> files = await client.scanRoot('/KTV');
+    expect(files, hasLength(3));
+    expect(factoryCalls, 1);
+  });
+
+  test('downloadFile retries once from byte 0 on HTTP 416', () async {
+    final List<String?> rangeHeaders = <String?>[];
+    final HttpServer server = await HttpServer.bind(
+      InternetAddress.loopbackIPv4,
+      0,
+    );
+    addTearDown(() => server.close(force: true));
+    server.listen((HttpRequest request) async {
+      final String? range = request.headers.value(HttpHeaders.rangeHeader);
+      rangeHeaders.add(range);
+      if (range != null) {
+        request.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        await request.response.close();
+        return;
+      }
+      request.response.statusCode = HttpStatus.ok;
+      request.response.contentLength = 6;
+      request.response.write('abcdef');
+      await request.response.close();
+    });
+    final Directory tempDirectory = await Directory.systemTemp.createTemp(
+      'webdav-416-test-',
+    );
+    addTearDown(() => tempDirectory.delete(recursive: true));
+    final File partial = File('${tempDirectory.path}/song.part');
+    await partial.writeAsString('stale-partial-too-long');
+
+    await _buildClient(
+      server.port,
+    ).downloadFile(remotePath: '/KTV/song.mp4', targetFile: partial);
+
+    expect(rangeHeaders, <String?>['bytes=22-', null]);
+    expect(await partial.readAsString(), 'abcdef');
+  });
+
+  test('downloadFile rejects truncated responses', () async {
+    final HttpServer server = await HttpServer.bind(
+      InternetAddress.loopbackIPv4,
+      0,
+    );
+    addTearDown(() => server.close(force: true));
+    server.listen((HttpRequest request) async {
+      final Socket socket = await request.response.detachSocket(
+        writeHeaders: false,
+      );
+      socket.write(
+        'HTTP/1.1 200 OK\r\n'
+        'Content-Length: 100\r\n'
+        'Connection: close\r\n'
+        '\r\n'
+        'short',
+      );
+      await socket.flush();
+      await socket.close();
+    });
+    final Directory tempDirectory = await Directory.systemTemp.createTemp(
+      'webdav-truncated-test-',
+    );
+    addTearDown(() => tempDirectory.delete(recursive: true));
+    final File partial = File('${tempDirectory.path}/song.part');
+
+    await expectLater(
+      _buildClient(
+        server.port,
+      ).downloadFile(remotePath: '/KTV/song.mp4', targetFile: partial),
+      throwsA(isA<Exception>()),
+    );
+  });
 }
 
-WebDavClient _buildClient(int port) {
+WebDavClient _buildClient(
+  int port, {
+  WebDavHttpClientFactory? httpClientFactory,
+}) {
   return WebDavClient(
     configStore: _MemoryConfigStore(
       WebDavSourceConfig(
@@ -113,6 +219,7 @@ WebDavClient _buildClient(int port) {
       ),
     ),
     credentialStore: _MemoryCredentialStore('secret'),
+    httpClientFactory: httpClientFactory,
   );
 }
 

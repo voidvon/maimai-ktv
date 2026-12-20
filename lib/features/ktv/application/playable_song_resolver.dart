@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 import '../../../core/models/song.dart';
 import '../../media_library/data/baidu_pan/baidu_pan_playback_cache.dart';
 import '../../media_library/data/cloud/cloud_playback_cache.dart';
@@ -22,7 +24,12 @@ abstract class PlayableSongResolver {
   Future<PlayableMediaResolution> resolve(Song song);
 }
 
-class DefaultPlayableSongResolver implements PlayableSongResolver {
+abstract interface class CachePrunableSongResolver {
+  Future<void> clearExpiredCaches();
+}
+
+class DefaultPlayableSongResolver
+    implements PlayableSongResolver, CachePrunableSongResolver {
   const DefaultPlayableSongResolver({
     this.baiduPanPlaybackCache,
     this.cloudPlaybackCaches = const <String, CloudPlaybackCache>{},
@@ -75,10 +82,27 @@ class DefaultPlayableSongResolver implements PlayableSongResolver {
       displayName: song.title,
     );
   }
+
+  @override
+  Future<void> clearExpiredCaches() async {
+    final Set<CloudPlaybackCache> caches = Set<CloudPlaybackCache>.identity();
+    if (baiduPanPlaybackCache != null) {
+      caches.add(baiduPanPlaybackCache!);
+    }
+    caches.addAll(cloudPlaybackCaches.values);
+    for (final CloudPlaybackCache cache in caches) {
+      try {
+        await cache.clearExpiredCache();
+      } catch (error) {
+        debugPrint('Failed to clear expired playback cache: $error');
+      }
+    }
+  }
 }
 
 /// Resolves durable downloads before consulting a potentially remote source.
-class DownloadedFirstSongResolver implements PlayableSongResolver {
+class DownloadedFirstSongResolver
+    implements PlayableSongResolver, CachePrunableSongResolver {
   const DownloadedFirstSongResolver({
     required this.downloadedPathForSong,
     required this.fallback,
@@ -99,5 +123,12 @@ class DownloadedFirstSongResolver implements PlayableSongResolver {
       );
     }
     return fallback.resolve(song);
+  }
+
+  @override
+  Future<void> clearExpiredCaches() async {
+    if (fallback case final CachePrunableSongResolver prunable) {
+      await prunable.clearExpiredCaches();
+    }
   }
 }

@@ -62,6 +62,8 @@ private final class NativeKtvPlayerBridge: NSObject, FlutterStreamHandler, VLCMe
   private var pitchShiftSemitones = 0
   private var currentSingleTrackAudioOutputMode: String?
   private var isApplyingAudioOutputMode = false
+  private var isReopeningPlayer = false
+  private var isUserPaused = false
   private var currentSourceMediaPath: String?
   private var currentPlaybackMediaPath: String?
   private var playbackCompleted = false
@@ -80,7 +82,32 @@ private final class NativeKtvPlayerBridge: NSObject, FlutterStreamHandler, VLCMe
 
     configurePlayer(player)
     eventChannel.setStreamHandler(self)
-    methodChannel.setMethodCallHandler(handleMethodCall)
+    methodChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self else {
+        if call.method == "dispose" {
+          result(nil)
+        } else {
+          result(
+            FlutterError(
+              code: "PLAYER_DISPOSED",
+              message: "Native player bridge has been released.",
+              details: nil
+            )
+          )
+        }
+        return
+      }
+      self.handleMethodCall(call, result: result)
+    }
+  }
+
+  deinit {
+    eventSink = nil
+    player.delegate = nil
+    player.stop()
+    player.media = nil
+    player.drawable = nil
+    methodChannel.setMethodCallHandler(nil)
   }
 
   private func configurePlayer(_ player: VLCMediaPlayer) {
@@ -124,6 +151,8 @@ private final class NativeKtvPlayerBridge: NSObject, FlutterStreamHandler, VLCMe
     shouldResume: Bool,
     singleTrackMode: String?
   ) {
+    isReopeningPlayer = true
+    isUserPaused = !shouldResume
     player.stop()
     player.media = nil
     player.audioChannel = Int32(vlcAudioChannelStereo)
@@ -138,9 +167,12 @@ private final class NativeKtvPlayerBridge: NSObject, FlutterStreamHandler, VLCMe
     }
     pendingRestoreProgress = progress > 0 ? progress : nil
     pendingRestoreShouldResume = shouldResume
-    player.play()
     currentPlaybackMediaPath = mediaPath
-    currentSingleTrackAudioOutputMode = nil
+    currentSingleTrackAudioOutputMode = singleTrackMode
+    player.play()
+    if let singleTrackMode {
+      player.audioChannel = audioChannel(for: singleTrackMode)
+    }
   }
 
   private var currentPlaybackProgress: Float {
@@ -205,32 +237,65 @@ private final class NativeKtvPlayerBridge: NSObject, FlutterStreamHandler, VLCMe
   }
 
   func mediaPlayerStateChanged(_ aNotification: Notification) {
+    if Thread.isMainThread {
+      handleMediaPlayerStateChanged()
+    } else {
+      DispatchQueue.main.async { [weak self] in
+        self?.handleMediaPlayerStateChanged()
+      }
+    }
+  }
+
+  private func handleMediaPlayerStateChanged() {
     switch player.state {
     case .opening, .buffering:
+      isReopeningPlayer = false
       playbackCompleted = false
       playbackError = nil
     case .playing:
+      isReopeningPlayer = false
+      if pendingRestoreShouldResume != false {
+        isUserPaused = false
+      }
       playbackCompleted = false
       playbackError = nil
     case .ended:
-      playbackCompleted = true
+      playbackCompleted = currentSourceMediaPath != nil && !isReopeningPlayer
       playbackError = nil
     case .error:
+      isReopeningPlayer = false
       playbackError = "iOS 原生 VLC 无法识别当前文件。"
     case .stopped:
-      playbackCompleted = isNearMediaEnd
+      if currentSourceMediaPath != nil && !isReopeningPlayer && !isUserPaused && isNearMediaEnd {
+        playbackCompleted = true
+      }
     case .paused:
       break
     default:
       break
     }
 
-    applyPendingPlaybackRestoreIfPossible()
-    applyRequestedAudioOutputModeIfPossible()
+    if !isReopeningPlayer {
+      applyPendingPlaybackRestoreIfPossible()
+      applyRequestedAudioOutputModeIfPossible()
+    }
     sendSnapshot()
   }
 
   func mediaPlayerTimeChanged(_ aNotification: Notification) {
+    if Thread.isMainThread {
+      handleMediaPlayerTimeChanged()
+    } else {
+      DispatchQueue.main.async { [weak self] in
+        self?.handleMediaPlayerTimeChanged()
+      }
+    }
+  }
+
+  private func handleMediaPlayerTimeChanged() {
+    guard !isReopeningPlayer else {
+      return
+    }
     lastKnownPositionMs = currentPositionMs
     lastKnownDurationMs = currentDurationMs
     applyPendingPlaybackRestoreIfPossible()
@@ -273,6 +338,7 @@ private final class NativeKtvPlayerBridge: NSObject, FlutterStreamHandler, VLCMe
     }
 
     if !shouldResume {
+      isUserPaused = true
       player.pause()
     }
     pendingRestoreProgress = nil
@@ -367,7 +433,14 @@ private final class NativeKtvPlayerBridge: NSObject, FlutterStreamHandler, VLCMe
   }
 
   private func sendSnapshot() {
-    eventSink?(currentSnapshot())
+    if Thread.isMainThread {
+      eventSink?(currentSnapshot())
+    } else {
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.eventSink?(self.currentSnapshot())
+      }
+    }
   }
 
   private func applyRequestedAudioOutputModeIfPossible() {
@@ -399,6 +472,8 @@ private final class NativeKtvPlayerBridge: NSObject, FlutterStreamHandler, VLCMe
   }
 
   private func clearMedia() {
+    isUserPaused = false
+    isReopeningPlayer = true
     currentSourceMediaPath = nil
     currentPlaybackMediaPath = nil
     currentSingleTrackAudioOutputMode = nil
@@ -414,6 +489,7 @@ private final class NativeKtvPlayerBridge: NSObject, FlutterStreamHandler, VLCMe
     if let videoView {
       player.drawable = videoView
     }
+    isReopeningPlayer = false
   }
 
   private func handleMethodCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -439,6 +515,8 @@ private final class NativeKtvPlayerBridge: NSObject, FlutterStreamHandler, VLCMe
         return
       }
 
+      isUserPaused = false
+      isReopeningPlayer = true
       playbackCompleted = false
       playbackError = nil
       lastKnownPositionMs = 0
@@ -448,6 +526,7 @@ private final class NativeKtvPlayerBridge: NSObject, FlutterStreamHandler, VLCMe
       currentSourceMediaPath = path
       currentPlaybackMediaPath = path
       currentSingleTrackAudioOutputMode = nil
+      player.delegate = self
       player.stop()
       player.media = media(for: path, singleTrackMode: nil)
       if let videoView {
@@ -457,10 +536,15 @@ private final class NativeKtvPlayerBridge: NSObject, FlutterStreamHandler, VLCMe
       applyRequestedAudioOutputModeIfPossible()
       result(currentSnapshot())
     case "play":
+      isUserPaused = false
       playbackCompleted = false
+      if pendingRestoreShouldResume == false {
+        pendingRestoreShouldResume = true
+      }
       player.play()
       result(currentSnapshot())
     case "pause":
+      isUserPaused = true
       player.pause()
       result(currentSnapshot())
     case "seekToProgress":
@@ -510,10 +594,17 @@ private final class NativeKtvPlayerBridge: NSObject, FlutterStreamHandler, VLCMe
       currentSingleTrackAudioOutputMode = nil
       pendingRestoreProgress = nil
       pendingRestoreShouldResume = nil
-      player.stop()
-      player.drawable = nil
+      isUserPaused = false
+      isReopeningPlayer = false
       playbackCompleted = false
       playbackError = nil
+      lastKnownPositionMs = 0
+      lastKnownDurationMs = 0
+      eventSink = nil
+      player.delegate = nil
+      player.stop()
+      player.media = nil
+      player.drawable = nil
       result(nil)
     default:
       result(FlutterMethodNotImplemented)
@@ -538,7 +629,7 @@ private final class NativeKtvPlayerBridge: NSObject, FlutterStreamHandler, VLCMe
       with: sourceMediaPath,
       preserve: currentPlaybackProgress,
       shouldResume: player.isPlaying,
-      singleTrackMode: nil
+      singleTrackMode: currentSingleTrackAudioOutputMode
     )
   }
 }

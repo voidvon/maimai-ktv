@@ -25,6 +25,23 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Format-RedactedArguments {
+  param(
+    [string[]]$Arguments = @()
+  )
+
+  return @(
+    $Arguments | ForEach-Object {
+      if ($_ -match '(?s)^(--dart-define=BAIDU_PAN_[A-Z0-9_]+=).*$') {
+        "$($Matches[1])<redacted>"
+      }
+      else {
+        $_
+      }
+    }
+  )
+}
+
 function Invoke-Step {
   param(
     [Parameter(Mandatory = $true)]
@@ -33,13 +50,14 @@ function Invoke-Step {
     [string]$WorkingDirectory = (Get-Location).Path
   )
 
-  Write-Host "==> $FilePath $($Arguments -join ' ')" -ForegroundColor Cyan
+  $displayCommand = "$FilePath $((Format-RedactedArguments -Arguments $Arguments) -join ' ')"
+  Write-Host "==> $displayCommand" -ForegroundColor Cyan
   $oldLocation = Get-Location
   try {
     Set-Location $WorkingDirectory
     & $FilePath @Arguments
     if ($LASTEXITCODE -ne 0) {
-      throw "Command failed with exit code ${LASTEXITCODE}: $FilePath $($Arguments -join ' ')"
+      throw "Command failed with exit code ${LASTEXITCODE}: $displayCommand"
     }
   }
   finally {
@@ -381,6 +399,21 @@ $sshPrivateKey = Get-ReleaseEnvValue -Content $releaseEnvContent -Name 'SSH_PRIV
 $sshKnownHostsFile = Get-ReleaseEnvValue -Content $releaseEnvContent -Name 'SSH_KNOWN_HOSTS_FILE'
 
 if (-not $SkipBuild) {
+  foreach ($varName in @(
+    'BAIDU_PAN_APP_ID',
+    'BAIDU_PAN_APP_KEY',
+    'BAIDU_PAN_SECRET_KEY',
+    'BAIDU_PAN_SIGN_KEY'
+  )) {
+    $existingValue = [Environment]::GetEnvironmentVariable($varName)
+    if ([string]::IsNullOrWhiteSpace($existingValue)) {
+      $fileValue = Get-ReleaseEnvValue -Content $releaseEnvContent -Name $varName
+      if (-not [string]::IsNullOrWhiteSpace($fileValue)) {
+        [Environment]::SetEnvironmentVariable($varName, $fileValue, 'Process')
+      }
+    }
+  }
+
   $buildScript = Join-Path $repoRoot 'scripts\build_windows.ps1'
   $buildArguments = @(
     '-ExecutionPolicy', 'Bypass',

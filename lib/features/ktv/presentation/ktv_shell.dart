@@ -4,27 +4,13 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as path;
 
+import '../../../app/ktv_dependencies.dart';
 import '../../../core/localization/locale_controller.dart';
 import '../../../core/localization/localization_extensions.dart';
 import '../../../core/models/song.dart';
 import '../../../core/presentation/center_overlay_toast.dart';
-import '../../media_library/data/baidu_pan/baidu_pan_app_config.dart';
-import '../../media_library/data/baidu_pan/baidu_pan_http_api_client.dart';
-import '../../media_library/data/baidu_pan/baidu_pan_oauth_repository.dart';
-import '../../media_library/data/baidu_pan/file_baidu_pan_auth_store.dart';
-import '../../media_library/data/baidu_pan/file_baidu_pan_source_config_store.dart';
 import '../../media_library/data/cloud/cloud_playback_cache.dart';
 import '../../media_library/data/cloud/cloud_song_download_service.dart';
-import '../../media_library/data/smb/file_smb_store.dart';
-import '../../media_library/data/smb/smb_client.dart';
-import '../../media_library/data/smb/smb_credential_store.dart';
-import '../../media_library/data/webdav/file_webdav_store.dart';
-import '../../media_library/data/webdav/webdav_client.dart';
-import '../../media_library/data/webdav/webdav_credential_store.dart';
-import '../../settings/application/baidu_pan_settings_controller.dart';
-import '../../settings/application/settings_controller.dart';
-import '../../settings/application/smb_settings_controller.dart';
-import '../../settings/application/webdav_settings_controller.dart';
 import '../../settings/presentation/settings_page.dart';
 import '../../update/application/update_controller.dart';
 import '../application/download_manager_models.dart';
@@ -60,6 +46,9 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
   late final KtvController _controller;
   late final KtvSearchCoordinator _searchCoordinator;
   late final KtvPreviewCoordinator _previewCoordinator;
+  late KtvRoute _lastRoute;
+  late String _lastSearchQuery;
+  Orientation? _lastOrientation;
   AppLifecycleState _appLifecycleState = AppLifecycleState.resumed;
   bool _shouldRestorePlaybackAfterBackground = false;
   final Set<String> _backgroundInterruptedDownloadKeys = <String>{};
@@ -70,6 +59,8 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     _controller = widget.controller;
+    _lastRoute = _controller.route;
+    _lastSearchQuery = _controller.searchQuery;
     WidgetsBinding.instance.addObserver(this);
     _searchCoordinator = KtvSearchCoordinator(
       onQueryChanged: _controller.setSearchQuery,
@@ -78,16 +69,44 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
       controller: _controller.playerController,
       routeResolver: () => _controller.route,
     );
+    _searchCoordinator.syncFromQuery(_lastSearchQuery);
+    _controller.addListener(_handleControllerChanged);
+    _previewCoordinator.schedulePreviewViewportSync();
     unawaited(_controller.initialize());
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final Orientation orientation = MediaQuery.orientationOf(context);
+    if (_lastOrientation != orientation) {
+      _lastOrientation = orientation;
+      _previewCoordinator.syncSystemStatusBarForOrientation(orientation);
+      _previewCoordinator.schedulePreviewViewportSync();
+    }
+  }
+
+  @override
   void dispose() {
+    _controller.removeListener(_handleControllerChanged);
     unawaited(_previewCoordinator.disposeCoordinator());
     WidgetsBinding.instance.removeObserver(this);
     _searchCoordinator.dispose();
     _previewCoordinator.dispose();
     super.dispose();
+  }
+
+  void _handleControllerChanged() {
+    final String nextQuery = _controller.searchQuery;
+    if (_lastSearchQuery != nextQuery) {
+      _lastSearchQuery = nextQuery;
+      _searchCoordinator.syncFromQuery(nextQuery);
+    }
+    final KtvRoute nextRoute = _controller.route;
+    if (_lastRoute != nextRoute) {
+      _lastRoute = nextRoute;
+      _previewCoordinator.schedulePreviewViewportSync();
+    }
   }
 
   @override
@@ -139,71 +158,30 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
   }
 
   Future<void> _openSettingsPage() async {
-    final SettingsController settingsController = SettingsController(
-      mediaLibraryRepository: _controller.mediaLibraryRepository,
-      initialDirectoryPath: _controller.scanDirectoryPath,
+    final SettingsControllersBundle settingsBundle = createSettingsControllers(
+      ktvController: _controller,
     );
-    final BaiduPanOAuthRepository baiduPanAuthRepository =
-        BaiduPanOAuthRepository(
-          appCredentials: kBaiduPanAppCredentials,
-          authStore: FileBaiduPanAuthStore(),
-        );
-    final BaiduPanSettingsController baiduPanController =
-        BaiduPanSettingsController(
-          appCredentials: kBaiduPanAppCredentials,
-          apiClient: BaiduPanHttpApiClient(
-            authRepository: baiduPanAuthRepository,
-          ),
-          authRepository: baiduPanAuthRepository,
-          sourceConfigStore: FileBaiduPanSourceConfigStore(),
-        );
-    unawaited(baiduPanController.load());
-    final FileWebDavSourceConfigStore webDavConfigStore =
-        FileWebDavSourceConfigStore();
-    final SecureWebDavCredentialStore webDavCredentialStore =
-        SecureWebDavCredentialStore();
-    final WebDavSettingsController webDavController = WebDavSettingsController(
-      configStore: webDavConfigStore,
-      credentialStore: webDavCredentialStore,
-      client: WebDavClient(
-        configStore: webDavConfigStore,
-        credentialStore: webDavCredentialStore,
-      ),
-    );
-    unawaited(webDavController.load());
-    final FileSmbSourceConfigStore smbConfigStore = FileSmbSourceConfigStore();
-    final SecureSmbCredentialStore smbCredentialStore =
-        SecureSmbCredentialStore();
-    final SmbSettingsController smbController = SmbSettingsController(
-      configStore: smbConfigStore,
-      credentialStore: smbCredentialStore,
-      client: SmbClient(
-        configStore: smbConfigStore,
-        credentialStore: smbCredentialStore,
-      ),
-    );
-    unawaited(smbController.load());
-    final SettingsPageResult? result = await Navigator.of(context)
-        .push<SettingsPageResult>(
-          MaterialPageRoute<SettingsPageResult>(
-            builder: (BuildContext context) {
-              return SettingsPage(
-                controller: settingsController,
-                baiduPanController: baiduPanController,
-                webDavController: webDavController,
-                smbController: smbController,
-                ktvController: _controller,
-                updateController: widget.updateController,
-                localeController: widget.localeController,
-              );
-            },
-            fullscreenDialog: true,
-          ),
-        );
-    settingsController.dispose();
-    baiduPanController.dispose();
-    webDavController.dispose();
-    smbController.dispose();
+    final SettingsPageResult? result;
+    try {
+      result = await Navigator.of(context).push<SettingsPageResult>(
+        MaterialPageRoute<SettingsPageResult>(
+          builder: (BuildContext context) {
+            return SettingsPage(
+              controller: settingsBundle.settingsController,
+              baiduPanController: settingsBundle.baiduPanController,
+              webDavController: settingsBundle.webDavController,
+              smbController: settingsBundle.smbController,
+              ktvController: _controller,
+              updateController: widget.updateController,
+              localeController: widget.localeController,
+            );
+          },
+          fullscreenDialog: true,
+        ),
+      );
+    } finally {
+      settingsBundle.dispose();
+    }
 
     if (!mounted || result == null) {
       return;
@@ -378,7 +356,21 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleFavorite(Song song) async {
-    await _controller.toggleFavorite(song);
+    try {
+      await _controller.toggleFavorite(song);
+    } catch (error) {
+      debugPrint('Failed to toggle favorite for ${song.songId}: $error');
+      if (!mounted) {
+        return;
+      }
+      CenterOverlayToast.showError(
+        context,
+        message: context.localizedDownloadErrorSummary(
+          error.toString(),
+          fallback: context.l10n.favorites,
+        ),
+      );
+    }
   }
 
   Future<void> _downloadSong(Song song) async {
@@ -417,7 +409,7 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            buildDownloadErrorSummary(
+            context.localizedDownloadErrorSummary(
               error.toString(),
               fallback: context.l10n.downloadFailed,
             ),
@@ -498,6 +490,8 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
         downloadingSongIds: _controller.downloadingSongIds,
         downloadingSongProgressByKey: _controller.downloadingSongProgressByKey,
         downloadTaskStatusByKey: _controller.downloadTaskStatusByKey,
+        downloadProgressListenable: _controller.downloadProgressListenable,
+        downloadProgressResolver: _controller.downloadProgressForSong,
         downloadedSongKeys: _controller.downloadedSongKeys,
         totalCount: _controller.libraryTotalCount,
         pageIndex: _controller.libraryPageIndex,
@@ -676,10 +670,8 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
         _previewCoordinator,
       ]),
       builder: (BuildContext context, Widget? child) {
-        _searchCoordinator.syncFromQuery(_controller.searchQuery);
         final SongBookViewModel songBookViewModel = _buildSongBookViewModel();
         final SongBookCallbacks songBookCallbacks = _buildSongBookCallbacks();
-        _previewCoordinator.schedulePreviewViewportSync();
         return PopScope<void>(
           canPop:
               !_previewCoordinator.isPreviewFullscreen &&
@@ -721,8 +713,6 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
                                 MediaQuery.orientationOf(context);
                             final bool isLandscape =
                                 orientation == Orientation.landscape;
-                            _previewCoordinator
-                                .syncSystemStatusBarForOrientation(orientation);
                             final bool useWideLayout =
                                 isLandscape || constraints.maxWidth >= 860;
                             final bool useLandscapeSongBookLayout =

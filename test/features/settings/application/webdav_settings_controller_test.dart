@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -116,6 +117,34 @@ void main() {
     );
     expect(controller.isBrowsing, isFalse);
   });
+
+  test('dispose during in-flight load completes safely', () async {
+    final Completer<WebDavSourceConfig?> loadCompleter =
+        Completer<WebDavSourceConfig?>();
+    final _DelayedConfigStore configStore = _DelayedConfigStore(
+      loadCompleter.future,
+    );
+    final _MemoryCredentialStore credentialStore = _MemoryCredentialStore()
+      ..password = 'secret';
+    final WebDavSettingsController controller = _buildController(
+      configStore,
+      credentialStore,
+    );
+
+    final Future<void> pendingLoad = controller.load();
+    controller.dispose();
+
+    loadCompleter.complete(
+      const WebDavSourceConfig(
+        sourceRootId: 'webdav:1',
+        rootPath: '/KTV',
+        displayName: 'WebDAV',
+        serverUrl: 'https://dav.example.com',
+        username: 'alice',
+      ),
+    );
+    await pendingLoad;
+  });
 }
 
 const String _directoryListing = '''<?xml version="1.0" encoding="utf-8"?>
@@ -159,6 +188,15 @@ class _MemoryConfigStore extends WebDavSourceConfigStore {
   Future<void> saveConfig(WebDavSourceConfig config) async {
     this.config = config;
   }
+}
+
+class _DelayedConfigStore extends _MemoryConfigStore {
+  _DelayedConfigStore(this._loadFuture);
+
+  final Future<WebDavSourceConfig?> _loadFuture;
+
+  @override
+  Future<WebDavSourceConfig?> loadConfig() => _loadFuture;
 }
 
 class _MemoryCredentialStore implements WebDavCredentialStore {

@@ -112,7 +112,8 @@ class _CenterOverlayToastView extends StatefulWidget {
   final VoidCallback onDismissed;
 
   @override
-  State<_CenterOverlayToastView> createState() => _CenterOverlayToastViewState();
+  State<_CenterOverlayToastView> createState() =>
+      _CenterOverlayToastViewState();
 }
 
 class _CenterOverlayToastViewState extends State<_CenterOverlayToastView>
@@ -186,7 +187,10 @@ class _CenterOverlayToastViewState extends State<_CenterOverlayToastView>
                   borderRadius: BorderRadius.circular(18),
                   border: Border.all(color: const Color(0x26FFFFFF)),
                 ),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 16,
+                ),
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: <Widget>[
@@ -229,10 +233,7 @@ class _CenterOverlayToastViewState extends State<_CenterOverlayToastView>
 }
 
 class _CenterOverlayToastVisual {
-  const _CenterOverlayToastVisual({
-    this.icon,
-    this.isLoading = false,
-  });
+  const _CenterOverlayToastVisual({this.icon, this.isLoading = false});
 
   final IconData? icon;
   final bool isLoading;

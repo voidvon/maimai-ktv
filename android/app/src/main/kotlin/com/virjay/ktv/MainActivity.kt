@@ -3,16 +3,20 @@ package com.virjay.ktv
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.database.sqlite.SQLiteStatement
 import android.icu.text.Transliterator
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -24,11 +28,32 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.Closeable
 import java.io.File
 import java.text.Normalizer
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 private const val unrecognizedArtistValue = "未识别歌手"
 private const val otherLanguageValue = "其它"
+private const val maxSqliteInClauseSize = 900
+private const val maxQrFileNameBaseLength = 120
+
+private val nonLatinAlphaNumRegex = Regex("[^a-z0-9]+")
+private val whitespaceRegex = Regex("\\s+")
+private val dashSeparatorRegex = Regex("\\s*[—–]\\s*")
+private val spacedHyphenRegex = Regex("\\s+-\\s+")
+private val unsafeFileNameCharsRegex = Regex("[\\\\/:*?\"<>|\\u0000-\\u001F\\u007F]")
+private val repeatedDotsRegex = Regex("\\.{2,}")
+private val trailingNoiseSuffixPatterns =
+    listOf(
+        Regex("(?i)[ _-]*副本\\s*\\(\\d+\\)$"),
+        Regex("(?i)[ _-]*副本$"),
+        Regex("(?i)[ _-]*copy\\s*\\(\\d+\\)$"),
+        Regex("(?i)[ _-]*copy$"),
+        Regex("\\s*\\(\\d+\\)$"),
+    )
 
 private val languageKeywordMappings =
     mapOf(
@@ -176,7 +201,21 @@ class MainActivity : FlutterActivity() {
 
     private var pendingVideoPickerResult: MethodChannel.Result? = null
     private var pendingDirectoryPickerResult: MethodChannel.Result? = null
-    private val songIndexDatabase by lazy { SongIndexDatabaseHelper(this) }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val libraryExecutor: ExecutorService =
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "ktv-library-worker").apply { isDaemon = true }
+        }
+    private val qrIoExecutor: ExecutorService =
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "ktv-qr-io-worker").apply { isDaemon = true }
+        }
+    @Volatile
+    private var isActivityDestroyed = false
+    private val databaseStateLock = Any()
+    private var songIndexDatabaseInstance: SongIndexDatabaseHelper? = null
+    private var activeDatabaseUsers = 0
+    private var databaseCloseRequested = false
     private val hanLatinTransliterator: Transliterator? by lazy {
         runCatching { Transliterator.getInstance("Han-Latin; Latin-ASCII") }.getOrNull()
     }
@@ -221,14 +260,13 @@ class MainActivity : FlutterActivity() {
                     if (rootUri.isNullOrBlank()) {
                         result.error("invalid_args", "Missing rootUri", null)
                     } else {
-                        try {
-                            result.success(scanLibraryIntoIndex(rootUri))
-                        } catch (error: Exception) {
-                            result.error(
-                                "scan_failed",
-                                error.message ?: "Failed to index library",
-                                null,
-                            )
+                        dispatchBackgroundTask(
+                            executor = libraryExecutor,
+                            result = result,
+                            errorCode = "scan_failed",
+                            defaultErrorMessage = "Failed to index library",
+                        ) {
+                            scanLibraryIntoIndex(rootUri)
                         }
                     }
                 }
@@ -237,22 +275,24 @@ class MainActivity : FlutterActivity() {
                     if (rootUri.isNullOrBlank()) {
                         result.error("invalid_args", "Missing rootUri", null)
                     } else {
-                        try {
-                            result.success(
-                                queryIndexedSongs(
-                                    rootUri = rootUri,
-                                    language = call.argument<String>("language").orEmpty(),
-                                    artist = call.argument<String>("artist").orEmpty(),
-                                    searchQuery = call.argument<String>("searchQuery").orEmpty(),
-                                    pageIndex = call.argument<Int>("pageIndex") ?: 0,
-                                    pageSize = call.argument<Int>("pageSize") ?: 8,
-                                ),
-                            )
-                        } catch (error: Exception) {
-                            result.error(
-                                "query_failed",
-                                error.message ?: "Failed to query indexed songs",
-                                null,
+                        val language = call.argument<String>("language").orEmpty()
+                        val artist = call.argument<String>("artist").orEmpty()
+                        val searchQuery = call.argument<String>("searchQuery").orEmpty()
+                        val pageIndex = call.argument<Int>("pageIndex") ?: 0
+                        val pageSize = call.argument<Int>("pageSize") ?: 8
+                        dispatchBackgroundTask(
+                            executor = libraryExecutor,
+                            result = result,
+                            errorCode = "query_failed",
+                            defaultErrorMessage = "Failed to query indexed songs",
+                        ) {
+                            queryIndexedSongs(
+                                rootUri = rootUri,
+                                language = language,
+                                artist = artist,
+                                searchQuery = searchQuery,
+                                pageIndex = pageIndex,
+                                pageSize = pageSize,
                             )
                         }
                     }
@@ -262,21 +302,22 @@ class MainActivity : FlutterActivity() {
                     if (rootUri.isNullOrBlank()) {
                         result.error("invalid_args", "Missing rootUri", null)
                     } else {
-                        try {
-                            result.success(
-                                queryIndexedArtists(
-                                    rootUri = rootUri,
-                                    language = call.argument<String>("language").orEmpty(),
-                                    searchQuery = call.argument<String>("searchQuery").orEmpty(),
-                                    pageIndex = call.argument<Int>("pageIndex") ?: 0,
-                                    pageSize = call.argument<Int>("pageSize") ?: 8,
-                                ),
-                            )
-                        } catch (error: Exception) {
-                            result.error(
-                                "query_failed",
-                                error.message ?: "Failed to query indexed artists",
-                                null,
+                        val language = call.argument<String>("language").orEmpty()
+                        val searchQuery = call.argument<String>("searchQuery").orEmpty()
+                        val pageIndex = call.argument<Int>("pageIndex") ?: 0
+                        val pageSize = call.argument<Int>("pageSize") ?: 8
+                        dispatchBackgroundTask(
+                            executor = libraryExecutor,
+                            result = result,
+                            errorCode = "query_failed",
+                            defaultErrorMessage = "Failed to query indexed artists",
+                        ) {
+                            queryIndexedArtists(
+                                rootUri = rootUri,
+                                language = language,
+                                searchQuery = searchQuery,
+                                pageIndex = pageIndex,
+                                pageSize = pageSize,
                             )
                         }
                     }
@@ -286,14 +327,13 @@ class MainActivity : FlutterActivity() {
                     if (rootUri.isNullOrBlank()) {
                         result.error("invalid_args", "Missing rootUri", null)
                     } else {
-                        try {
-                            result.success(scanLibrary(rootUri))
-                        } catch (error: Exception) {
-                            result.error(
-                                "scan_failed",
-                                error.message ?: "Failed to scan library",
-                                null,
-                            )
+                        dispatchBackgroundTask(
+                            executor = libraryExecutor,
+                            result = result,
+                            errorCode = "scan_failed",
+                            defaultErrorMessage = "Failed to scan library",
+                        ) {
+                            scanLibrary(rootUri)
                         }
                     }
                 }
@@ -329,14 +369,13 @@ class MainActivity : FlutterActivity() {
                     if (bytes == null || bytes.isEmpty()) {
                         result.error("invalid_args", "Missing image bytes", null)
                     } else {
-                        try {
-                            result.success(saveQrImage(bytes, fileName))
-                        } catch (error: Exception) {
-                            result.error(
-                                "save_failed",
-                                error.message ?: "Failed to save qr image",
-                                null,
-                            )
+                        dispatchBackgroundTask(
+                            executor = qrIoExecutor,
+                            result = result,
+                            errorCode = "save_failed",
+                            defaultErrorMessage = "Failed to save qr image",
+                        ) {
+                            saveQrImage(bytes, fileName)
                         }
                     }
                 }
@@ -370,6 +409,127 @@ class MainActivity : FlutterActivity() {
                 }
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    override fun onDestroy() {
+        isActivityDestroyed = true
+        val pendingVideo = pendingVideoPickerResult
+        pendingVideoPickerResult = null
+        if (pendingVideo != null) {
+            runCatching { pendingVideo.success(null) }
+        }
+        val pendingDirectory = pendingDirectoryPickerResult
+        pendingDirectoryPickerResult = null
+        if (pendingDirectory != null) {
+            runCatching { pendingDirectory.success(null) }
+        }
+        mainHandler.removeCallbacksAndMessages(null)
+        libraryExecutor.shutdownNow()
+        qrIoExecutor.shutdownNow()
+        requestSongIndexDatabaseClose()
+        super.onDestroy()
+    }
+
+    private fun dispatchBackgroundTask(
+        executor: ExecutorService,
+        result: MethodChannel.Result,
+        errorCode: String,
+        defaultErrorMessage: String,
+        task: () -> Any?,
+    ) {
+        if (isActivityDestroyed || isDestroyed || isFinishing) {
+            return
+        }
+        try {
+            executor.execute {
+                if (isActivityDestroyed || Thread.currentThread().isInterrupted) {
+                    return@execute
+                }
+                try {
+                    val value = task()
+                    mainHandler.post {
+                        if (!isActivityDestroyed && !isDestroyed && !isFinishing) {
+                            result.success(value)
+                        }
+                    }
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                } catch (error: Exception) {
+                    mainHandler.post {
+                        if (!isActivityDestroyed && !isDestroyed && !isFinishing) {
+                            result.error(
+                                errorCode,
+                                error.message ?: defaultErrorMessage,
+                                null,
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            // Ignore tasks submitted while the activity is shutting down.
+        }
+    }
+
+    private fun <T> withSongIndexDatabase(block: (SongIndexDatabaseHelper) -> T): T {
+        val helper =
+            synchronized(databaseStateLock) {
+                if (databaseCloseRequested) {
+                    throw IllegalStateException("Song index database is closing")
+                }
+                activeDatabaseUsers += 1
+                songIndexDatabaseInstance
+                    ?: SongIndexDatabaseHelper(applicationContext).also {
+                        songIndexDatabaseInstance = it
+                    }
+            }
+        try {
+            return block(helper)
+        } finally {
+            val helperToClose =
+                synchronized(databaseStateLock) {
+                    activeDatabaseUsers -= 1
+                    if (databaseCloseRequested && activeDatabaseUsers == 0) {
+                        songIndexDatabaseInstance.also {
+                            songIndexDatabaseInstance = null
+                        }
+                    } else {
+                        null
+                    }
+                }
+            runCatching { helperToClose?.close() }
+        }
+    }
+
+    private fun requestSongIndexDatabaseClose() {
+        val helperToClose =
+            synchronized(databaseStateLock) {
+                databaseCloseRequested = true
+                if (activeDatabaseUsers == 0) {
+                    songIndexDatabaseInstance.also {
+                        songIndexDatabaseInstance = null
+                    }
+                } else {
+                    null
+                }
+            }
+        runCatching { helperToClose?.close() }
+    }
+
+    private fun checkScanNotCancelled() {
+        if (isActivityDestroyed || Thread.currentThread().isInterrupted) {
+            throw InterruptedException("Library scan cancelled")
+        }
+    }
+
+    private fun computeSafeOffset(pageIndex: Int, pageSize: Int): Long {
+        val pageIndexLong = pageIndex.toLong()
+        val pageSizeLong = pageSize.toLong()
+        return if (pageSizeLong > 0L && pageIndexLong > Long.MAX_VALUE / pageSizeLong) {
+            Long.MAX_VALUE
+        } else {
+            pageIndexLong * pageSizeLong
         }
     }
 
@@ -578,8 +738,7 @@ class MainActivity : FlutterActivity() {
         bytes: ByteArray,
         fileName: String?,
     ): String {
-        val resolvedFileName =
-            fileName?.takeIf { it.isNotBlank() } ?: "baidu_pan_qr_${System.currentTimeMillis()}.png"
+        val resolvedFileName = sanitizeQrFileName(fileName)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             saveQrImageWithMediaStore(bytes, resolvedFileName)
         } else {
@@ -587,10 +746,43 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun sanitizeQrFileName(fileName: String?): String {
+        val defaultName = "baidu_pan_qr_${System.currentTimeMillis()}.png"
+        val raw = fileName?.trim().orEmpty()
+        if (raw.isEmpty()) {
+            return defaultName
+        }
+
+        val leaf = raw.substringAfterLast('/').substringAfterLast('\\')
+        val sanitized =
+            leaf
+                .replace(unsafeFileNameCharsRegex, "_")
+                .replace(repeatedDotsRegex, "_")
+                .trim(' ', '.')
+        if (sanitized.isEmpty()) {
+            return defaultName
+        }
+
+        val hasPngExtension = sanitized.endsWith(".png", ignoreCase = true)
+        val rawBaseName =
+            if (hasPngExtension) {
+                sanitized.dropLast(4).trim(' ', '.')
+            } else {
+                sanitized
+            }
+        if (rawBaseName.isEmpty()) {
+            return defaultName
+        }
+
+        val boundedBaseName = rawBaseName.take(maxQrFileNameBaseLength).trim(' ', '.')
+        return if (boundedBaseName.isEmpty()) defaultName else "$boundedBaseName.png"
+    }
+
     private fun saveQrImageWithMediaStore(
         bytes: ByteArray,
         fileName: String,
     ): String {
+        val resolver = applicationContext.contentResolver
         val values =
             ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
@@ -602,19 +794,19 @@ class MainActivity : FlutterActivity() {
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
         val uri =
-            contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("无法创建二维码保存记录")
         try {
-            contentResolver.openOutputStream(uri)?.use { outputStream ->
+            resolver.openOutputStream(uri)?.use { outputStream ->
                 outputStream.write(bytes)
                 outputStream.flush()
             } ?: throw IllegalStateException("无法写入二维码图片")
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            contentResolver.update(uri, values, null, null)
+            resolver.update(uri, values, null, null)
             return uri.toString()
         } catch (error: Exception) {
-            contentResolver.delete(uri, null, null)
+            runCatching { resolver.delete(uri, null, null) }
             throw error
         }
     }
@@ -661,11 +853,12 @@ class MainActivity : FlutterActivity() {
     private fun scanLibrary(rootUri: String): List<Map<String, Any?>> {
         val uri = Uri.parse(rootUri)
         val root =
-            DocumentFile.fromTreeUri(this, uri)
+            DocumentFile.fromTreeUri(applicationContext, uri)
                 ?: throw IllegalStateException("无法打开选中的 Android 目录。")
 
         val items = mutableListOf<Map<String, Any?>>()
-        scanDirectoryRecursive(root, items)
+        val visitedDirectoryUris = mutableSetOf<String>()
+        scanDirectoryRecursive(root, visitedDirectoryUris, items)
         return items.sortedWith(
             compareBy<Map<String, Any?>>(
                 { (it["title"] as? String).orEmpty() },
@@ -677,31 +870,103 @@ class MainActivity : FlutterActivity() {
     private fun scanLibraryIntoIndex(rootUri: String): Int {
         val uri = Uri.parse(rootUri)
         val root =
-            DocumentFile.fromTreeUri(this, uri)
+            DocumentFile.fromTreeUri(applicationContext, uri)
                 ?: throw IllegalStateException("无法打开选中的 Android 目录。")
         val indexedAt = System.currentTimeMillis()
-        val database = songIndexDatabase.writableDatabase
         var indexedCount = 0
 
-        database.beginTransaction()
-        try {
-            database.delete(
-                SongIndexDatabaseHelper.songsTable,
-                "${SongIndexDatabaseHelper.columnDirectoryUri} = ?",
-                arrayOf(rootUri),
-            )
-            indexDirectoryRecursive(
-                directory = root,
-                rootUri = rootUri,
-                indexedAt = indexedAt,
-                database = database,
-            ) { indexedCount += 1 }
-            database.setTransactionSuccessful()
-        } finally {
-            database.endTransaction()
+        withSongIndexDatabase { databaseHelper ->
+            val database = databaseHelper.writableDatabase
+            database.beginTransaction()
+            try {
+                checkScanNotCancelled()
+                database.delete(
+                    SongIndexDatabaseHelper.songsTable,
+                    "${SongIndexDatabaseHelper.columnDirectoryUri} = ?",
+                    arrayOf(rootUri),
+                )
+                compileSongInsertStatements(database).use { statements ->
+                    val visitedDirectoryUris = mutableSetOf<String>()
+                    indexDirectoryRecursive(
+                        directory = root,
+                        rootUri = rootUri,
+                        indexedAt = indexedAt,
+                        statements = statements,
+                        visitedDirectoryUris = visitedDirectoryUris,
+                    ) { indexedCount += 1 }
+                }
+                checkScanNotCancelled()
+                database.setTransactionSuccessful()
+            } finally {
+                database.endTransaction()
+            }
         }
 
         return indexedCount
+    }
+
+    private fun compileSongInsertStatements(database: SQLiteDatabase): SongInsertStatements {
+        val songStatement =
+            database.compileStatement(
+                """
+                INSERT OR REPLACE INTO ${SongIndexDatabaseHelper.songsTable} (
+                    ${SongIndexDatabaseHelper.columnDirectoryUri},
+                    ${SongIndexDatabaseHelper.columnMediaPath},
+                    ${SongIndexDatabaseHelper.columnFileName},
+                    ${SongIndexDatabaseHelper.columnTitle},
+                    ${SongIndexDatabaseHelper.columnArtistDisplayName},
+                    ${SongIndexDatabaseHelper.columnSearchIndex},
+                    ${SongIndexDatabaseHelper.columnTitleNorm},
+                    ${SongIndexDatabaseHelper.columnTitleInitials},
+                    ${SongIndexDatabaseHelper.columnArtistInitials},
+                    ${SongIndexDatabaseHelper.columnIndexedAt}
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+            )
+        var artistStatement: SQLiteStatement? = null
+        var languageStatement: SQLiteStatement? = null
+        var tagStatement: SQLiteStatement? = null
+        try {
+            artistStatement =
+                database.compileStatement(
+                    """
+                    INSERT OR IGNORE INTO ${SongIndexDatabaseHelper.songArtistsTable} (
+                        ${SongIndexDatabaseHelper.columnSongId},
+                        ${SongIndexDatabaseHelper.columnArtistName}
+                    ) VALUES (?, ?)
+                    """.trimIndent(),
+                )
+            languageStatement =
+                database.compileStatement(
+                    """
+                    INSERT OR IGNORE INTO ${SongIndexDatabaseHelper.songLanguagesTable} (
+                        ${SongIndexDatabaseHelper.columnSongId},
+                        ${SongIndexDatabaseHelper.columnLanguage}
+                    ) VALUES (?, ?)
+                    """.trimIndent(),
+                )
+            tagStatement =
+                database.compileStatement(
+                    """
+                    INSERT OR IGNORE INTO ${SongIndexDatabaseHelper.songTagsTable} (
+                        ${SongIndexDatabaseHelper.columnSongId},
+                        ${SongIndexDatabaseHelper.columnTag}
+                    ) VALUES (?, ?)
+                    """.trimIndent(),
+                )
+            return SongInsertStatements(
+                songStatement = songStatement,
+                artistStatement = artistStatement,
+                languageStatement = languageStatement,
+                tagStatement = tagStatement,
+            )
+        } catch (error: Exception) {
+            runCatching { tagStatement?.close() }
+            runCatching { languageStatement?.close() }
+            runCatching { artistStatement?.close() }
+            runCatching { songStatement.close() }
+            throw error
+        }
     }
 
     private fun queryIndexedSongs(
@@ -771,129 +1036,137 @@ class MainActivity : FlutterActivity() {
             selectionArgs += containsQuery
         }
 
-        val database = songIndexDatabase.readableDatabase
-        val totalCount =
-            DatabaseUtils.longForQuery(
-                database,
-                "SELECT COUNT(1) FROM ${SongIndexDatabaseHelper.songsTable} s WHERE $selection",
-                selectionArgs.toTypedArray(),
-            ).toInt()
-        val offset = normalizedPageIndex * normalizedPageSize
-        val songs = mutableListOf<Map<String, Any?>>()
-        val songIds = mutableListOf<Long>()
-        val languageMap = linkedMapOf<Long, MutableList<String>>()
-        val tagMap = linkedMapOf<Long, MutableList<String>>()
+        return withSongIndexDatabase { databaseHelper ->
+            val database = databaseHelper.readableDatabase
+            val totalCount =
+                DatabaseUtils.longForQuery(
+                    database,
+                    "SELECT COUNT(1) FROM ${SongIndexDatabaseHelper.songsTable} s WHERE $selection",
+                    selectionArgs.toTypedArray(),
+                ).toInt()
+            val offset = computeSafeOffset(normalizedPageIndex, normalizedPageSize)
+            val songs = mutableListOf<Map<String, Any?>>()
+            val songIds = mutableListOf<Long>()
+            val languageMap = linkedMapOf<Long, MutableList<String>>()
+            val tagMap = linkedMapOf<Long, MutableList<String>>()
 
-        database.rawQuery(
-            """
-            SELECT
-                s.${SongIndexDatabaseHelper.columnId},
-                s.${SongIndexDatabaseHelper.columnTitle},
-                s.${SongIndexDatabaseHelper.columnArtistDisplayName},
-                s.${SongIndexDatabaseHelper.columnMediaPath},
-                s.${SongIndexDatabaseHelper.columnSearchIndex}
-            FROM ${SongIndexDatabaseHelper.songsTable} s
-            WHERE $selection
-            ORDER BY
-                s.${SongIndexDatabaseHelper.columnTitleNorm} ASC,
-                s.${SongIndexDatabaseHelper.columnArtistDisplayName} ASC
-            LIMIT ? OFFSET ?
-            """.trimIndent(),
-            (selectionArgs + normalizedPageSize.toString() + offset.toString()).toTypedArray(),
-        ).use { cursor ->
-            val idIndex = cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnId)
-            val titleIndex = cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnTitle)
-            val artistIndex =
-                cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnArtistDisplayName)
-            val mediaPathIndex =
-                cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnMediaPath)
-            val searchIndexIndex =
-                cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnSearchIndex)
-            while (cursor.moveToNext()) {
-                val songId = cursor.getLong(idIndex)
-                songIds += songId
-                songs +=
-                    linkedMapOf(
-                        "songId" to songId,
-                        "title" to cursor.getString(titleIndex),
-                        "artist" to cursor.getString(artistIndex),
-                        "mediaPath" to cursor.getString(mediaPathIndex),
-                        "searchIndex" to cursor.getString(searchIndexIndex),
+            database.rawQuery(
+                """
+                SELECT
+                    s.${SongIndexDatabaseHelper.columnId},
+                    s.${SongIndexDatabaseHelper.columnTitle},
+                    s.${SongIndexDatabaseHelper.columnArtistDisplayName},
+                    s.${SongIndexDatabaseHelper.columnMediaPath},
+                    s.${SongIndexDatabaseHelper.columnSearchIndex}
+                FROM ${SongIndexDatabaseHelper.songsTable} s
+                WHERE $selection
+                ORDER BY
+                    s.${SongIndexDatabaseHelper.columnTitleNorm} ASC,
+                    s.${SongIndexDatabaseHelper.columnArtistDisplayName} ASC
+                LIMIT ? OFFSET ?
+                """.trimIndent(),
+                (selectionArgs + normalizedPageSize.toString() + offset.toString()).toTypedArray(),
+            ).use { cursor ->
+                val idIndex = cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnId)
+                val titleIndex = cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnTitle)
+                val artistIndex =
+                    cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnArtistDisplayName)
+                val mediaPathIndex =
+                    cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnMediaPath)
+                val searchIndexIndex =
+                    cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnSearchIndex)
+                while (cursor.moveToNext()) {
+                    val songId = cursor.getLong(idIndex)
+                    songIds += songId
+                    songs +=
+                        linkedMapOf(
+                            "songId" to songId,
+                            "title" to cursor.getString(titleIndex),
+                            "artist" to cursor.getString(artistIndex),
+                            "mediaPath" to cursor.getString(mediaPathIndex),
+                            "searchIndex" to cursor.getString(searchIndexIndex),
+                        )
+                }
+            }
+
+            if (songIds.isNotEmpty()) {
+                for (chunk in songIds.chunked(maxSqliteInClauseSize)) {
+                    val placeholders = List(chunk.size) { "?" }.joinToString(", ")
+                    val chunkArgs = chunk.map(Long::toString).toTypedArray()
+                    database.rawQuery(
+                        """
+                        SELECT
+                            ${SongIndexDatabaseHelper.columnSongId},
+                            ${SongIndexDatabaseHelper.columnLanguage}
+                        FROM ${SongIndexDatabaseHelper.songLanguagesTable}
+                        WHERE ${SongIndexDatabaseHelper.columnSongId} IN ($placeholders)
+                        ORDER BY rowid ASC
+                        """.trimIndent(),
+                        chunkArgs,
+                    ).use { cursor ->
+                        val songIdIndex =
+                            cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnSongId)
+                        val languageIndex =
+                            cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnLanguage)
+                        while (cursor.moveToNext()) {
+                            val songId = cursor.getLong(songIdIndex)
+                            val value = cursor.getString(languageIndex)
+                            val languages = languageMap.getOrPut(songId) { mutableListOf() }
+                            if (!languages.contains(value)) {
+                                languages += value
+                            }
+                        }
+                    }
+                    database.rawQuery(
+                        """
+                        SELECT
+                            ${SongIndexDatabaseHelper.columnSongId},
+                            ${SongIndexDatabaseHelper.columnTag}
+                        FROM ${SongIndexDatabaseHelper.songTagsTable}
+                        WHERE ${SongIndexDatabaseHelper.columnSongId} IN ($placeholders)
+                        ORDER BY rowid ASC
+                        """.trimIndent(),
+                        chunkArgs,
+                    ).use { cursor ->
+                        val songIdIndex =
+                            cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnSongId)
+                        val tagIndex =
+                            cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnTag)
+                        while (cursor.moveToNext()) {
+                            val songId = cursor.getLong(songIdIndex)
+                            val value = cursor.getString(tagIndex)
+                            val tags = tagMap.getOrPut(songId) { mutableListOf() }
+                            if (!tags.contains(value)) {
+                                tags += value
+                            }
+                        }
+                    }
+                }
+            }
+
+            val normalizedSongs =
+                songs.map { song ->
+                    val songId = song["songId"] as Long
+                    val languages = languageMap[songId].orEmpty()
+                    val tags = tagMap[songId].orEmpty()
+                    mapOf(
+                        "title" to song.getValue("title"),
+                        "artist" to song.getValue("artist"),
+                        "language" to languages.joinToString("/").ifBlank { otherLanguageValue },
+                        "languages" to languages,
+                        "tags" to tags,
+                        "mediaPath" to song.getValue("mediaPath"),
+                        "searchIndex" to song.getValue("searchIndex"),
                     )
-            }
-        }
-
-        if (songIds.isNotEmpty()) {
-            val placeholders = List(songIds.size) { "?" }.joinToString(", ")
-            database.rawQuery(
-                """
-                SELECT
-                    ${SongIndexDatabaseHelper.columnSongId},
-                    ${SongIndexDatabaseHelper.columnLanguage}
-                FROM ${SongIndexDatabaseHelper.songLanguagesTable}
-                WHERE ${SongIndexDatabaseHelper.columnSongId} IN ($placeholders)
-                ORDER BY rowid ASC
-                """.trimIndent(),
-                songIds.map(Long::toString).toTypedArray(),
-            ).use { cursor ->
-                val songIdIndex = cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnSongId)
-                val languageIndex =
-                    cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnLanguage)
-                while (cursor.moveToNext()) {
-                    val songId = cursor.getLong(songIdIndex)
-                    val value = cursor.getString(languageIndex)
-                    val languages = languageMap.getOrPut(songId) { mutableListOf() }
-                    if (!languages.contains(value)) {
-                        languages += value
-                    }
                 }
-            }
-            database.rawQuery(
-                """
-                SELECT
-                    ${SongIndexDatabaseHelper.columnSongId},
-                    ${SongIndexDatabaseHelper.columnTag}
-                FROM ${SongIndexDatabaseHelper.songTagsTable}
-                WHERE ${SongIndexDatabaseHelper.columnSongId} IN ($placeholders)
-                ORDER BY rowid ASC
-                """.trimIndent(),
-                songIds.map(Long::toString).toTypedArray(),
-            ).use { cursor ->
-                val songIdIndex = cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnSongId)
-                val tagIndex = cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnTag)
-                while (cursor.moveToNext()) {
-                    val songId = cursor.getLong(songIdIndex)
-                    val value = cursor.getString(tagIndex)
-                    val tags = tagMap.getOrPut(songId) { mutableListOf() }
-                    if (!tags.contains(value)) {
-                        tags += value
-                    }
-                }
-            }
+
+            mapOf(
+                "songs" to normalizedSongs,
+                "totalCount" to totalCount,
+                "pageIndex" to normalizedPageIndex,
+                "pageSize" to normalizedPageSize,
+            )
         }
-
-        val normalizedSongs =
-            songs.map { song ->
-                val songId = song["songId"] as Long
-                val languages = languageMap[songId].orEmpty()
-                val tags = tagMap[songId].orEmpty()
-                mapOf(
-                    "title" to song.getValue("title"),
-                    "artist" to song.getValue("artist"),
-                    "language" to languages.joinToString("/").ifBlank { otherLanguageValue },
-                    "languages" to languages,
-                    "tags" to tags,
-                    "mediaPath" to song.getValue("mediaPath"),
-                    "searchIndex" to song.getValue("searchIndex"),
-                )
-            }
-
-        return mapOf(
-            "songs" to normalizedSongs,
-            "totalCount" to totalCount,
-            "pageIndex" to normalizedPageIndex,
-            "pageSize" to normalizedPageSize,
-        )
     }
 
     private fun queryIndexedArtists(
@@ -945,66 +1218,73 @@ class MainActivity : FlutterActivity() {
             selectionArgs += prefixQuery
         }
 
-        val database = songIndexDatabase.readableDatabase
-        val totalCount =
-            DatabaseUtils.longForQuery(
-                database,
-                """
-                SELECT COUNT(1)
-                FROM (
-                    SELECT sa.${SongIndexDatabaseHelper.columnArtistName}
-                    FROM ${SongIndexDatabaseHelper.songArtistsTable} sa
-                    INNER JOIN ${SongIndexDatabaseHelper.songsTable} s
-                        ON s.${SongIndexDatabaseHelper.columnId} = sa.${SongIndexDatabaseHelper.columnSongId}
-                    WHERE $selection
-                    GROUP BY sa.${SongIndexDatabaseHelper.columnArtistName}
-                )
-                """.trimIndent(),
-                selectionArgs.toTypedArray(),
-            ).toInt()
-        val offset = normalizedPageIndex * normalizedPageSize
-        val artists = mutableListOf<Map<String, Any?>>()
-        database.rawQuery(
-            """
-            SELECT
-                sa.${SongIndexDatabaseHelper.columnArtistName},
-                COUNT(DISTINCT s.${SongIndexDatabaseHelper.columnId}) AS song_count
-            FROM ${SongIndexDatabaseHelper.songArtistsTable} sa
-            INNER JOIN ${SongIndexDatabaseHelper.songsTable} s
-                ON s.${SongIndexDatabaseHelper.columnId} = sa.${SongIndexDatabaseHelper.columnSongId}
-            WHERE $selection
-            GROUP BY sa.${SongIndexDatabaseHelper.columnArtistName}
-            ORDER BY sa.${SongIndexDatabaseHelper.columnArtistName} ASC
-            LIMIT ? OFFSET ?
-            """.trimIndent(),
-            (selectionArgs + normalizedPageSize.toString() + offset.toString()).toTypedArray(),
-        ).use { cursor ->
-            val nameIndex =
-                cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnArtistName)
-            val songCountIndex = cursor.getColumnIndexOrThrow("song_count")
-            while (cursor.moveToNext()) {
-                val artistName = cursor.getString(nameIndex)
-                artists +=
-                    mapOf(
-                        "name" to artistName,
-                        "songCount" to cursor.getInt(songCountIndex),
-                        "searchIndex" to normalizeSearchText(artistName),
+        return withSongIndexDatabase { databaseHelper ->
+            val database = databaseHelper.readableDatabase
+            val totalCount =
+                DatabaseUtils.longForQuery(
+                    database,
+                    """
+                    SELECT COUNT(1)
+                    FROM (
+                        SELECT sa.${SongIndexDatabaseHelper.columnArtistName}
+                        FROM ${SongIndexDatabaseHelper.songArtistsTable} sa
+                        INNER JOIN ${SongIndexDatabaseHelper.songsTable} s
+                            ON s.${SongIndexDatabaseHelper.columnId} = sa.${SongIndexDatabaseHelper.columnSongId}
+                        WHERE $selection
+                        GROUP BY sa.${SongIndexDatabaseHelper.columnArtistName}
                     )
+                    """.trimIndent(),
+                    selectionArgs.toTypedArray(),
+                ).toInt()
+            val offset = computeSafeOffset(normalizedPageIndex, normalizedPageSize)
+            val artists = mutableListOf<Map<String, Any?>>()
+            database.rawQuery(
+                """
+                SELECT
+                    sa.${SongIndexDatabaseHelper.columnArtistName},
+                    COUNT(DISTINCT s.${SongIndexDatabaseHelper.columnId}) AS song_count
+                FROM ${SongIndexDatabaseHelper.songArtistsTable} sa
+                INNER JOIN ${SongIndexDatabaseHelper.songsTable} s
+                    ON s.${SongIndexDatabaseHelper.columnId} = sa.${SongIndexDatabaseHelper.columnSongId}
+                WHERE $selection
+                GROUP BY sa.${SongIndexDatabaseHelper.columnArtistName}
+                ORDER BY sa.${SongIndexDatabaseHelper.columnArtistName} ASC
+                LIMIT ? OFFSET ?
+                """.trimIndent(),
+                (selectionArgs + normalizedPageSize.toString() + offset.toString()).toTypedArray(),
+            ).use { cursor ->
+                val nameIndex =
+                    cursor.getColumnIndexOrThrow(SongIndexDatabaseHelper.columnArtistName)
+                val songCountIndex = cursor.getColumnIndexOrThrow("song_count")
+                while (cursor.moveToNext()) {
+                    val artistName = cursor.getString(nameIndex)
+                    artists +=
+                        mapOf(
+                            "name" to artistName,
+                            "songCount" to cursor.getInt(songCountIndex),
+                            "searchIndex" to normalizeSearchText(artistName),
+                        )
+                }
             }
-        }
 
-        return mapOf(
-            "artists" to artists,
-            "totalCount" to totalCount,
-            "pageIndex" to normalizedPageIndex,
-            "pageSize" to normalizedPageSize,
-        )
+            mapOf(
+                "artists" to artists,
+                "totalCount" to totalCount,
+                "pageIndex" to normalizedPageIndex,
+                "pageSize" to normalizedPageSize,
+            )
+        }
     }
 
     private fun scanDirectoryRecursive(
         directory: DocumentFile,
+        visitedDirectoryUris: MutableSet<String>,
         items: MutableList<Map<String, Any?>>,
     ) {
+        checkScanNotCancelled()
+        if (!visitedDirectoryUris.add(directory.uri.toString())) {
+            return
+        }
         val files =
             try {
                 directory.listFiles()
@@ -1015,8 +1295,9 @@ class MainActivity : FlutterActivity() {
             }
 
         for (file in files) {
+            checkScanNotCancelled()
             if (file.isDirectory) {
-                scanDirectoryRecursive(file, items)
+                scanDirectoryRecursive(file, visitedDirectoryUris, items)
                 continue
             }
 
@@ -1035,9 +1316,13 @@ class MainActivity : FlutterActivity() {
                 mapOf(
                     "title" to parsedName.title,
                     "artist" to parsedName.artistDisplayName,
+                    "languages" to parsedName.languages,
+                    "tags" to parsedName.tags,
                     "filePath" to file.uri.toString(),
                     "fileName" to fileName,
                     "extension" to extension,
+                    "fileSize" to file.length(),
+                    "modifiedAtMillis" to file.lastModified(),
                 ),
             )
         }
@@ -1047,9 +1332,14 @@ class MainActivity : FlutterActivity() {
         directory: DocumentFile,
         rootUri: String,
         indexedAt: Long,
-        database: SQLiteDatabase,
+        statements: SongInsertStatements,
+        visitedDirectoryUris: MutableSet<String>,
         onIndexed: () -> Unit,
     ) {
+        checkScanNotCancelled()
+        if (!visitedDirectoryUris.add(directory.uri.toString())) {
+            return
+        }
         val files =
             try {
                 directory.listFiles()
@@ -1060,12 +1350,14 @@ class MainActivity : FlutterActivity() {
             }
 
         for (file in files) {
+            checkScanNotCancelled()
             if (file.isDirectory) {
                 indexDirectoryRecursive(
                     directory = file,
                     rootUri = rootUri,
                     indexedAt = indexedAt,
-                    database = database,
+                    statements = statements,
+                    visitedDirectoryUris = visitedDirectoryUris,
                     onIndexed = onIndexed,
                 )
                 continue
@@ -1116,28 +1408,24 @@ class MainActivity : FlutterActivity() {
                     .filter { it.isNotBlank() }
                     .joinToString(" ")
 
-            val values =
-                ContentValues().apply {
-                    put(SongIndexDatabaseHelper.columnDirectoryUri, rootUri)
-                    put(SongIndexDatabaseHelper.columnMediaPath, file.uri.toString())
-                    put(SongIndexDatabaseHelper.columnFileName, fileName)
-                    put(SongIndexDatabaseHelper.columnTitle, title)
-                    put(SongIndexDatabaseHelper.columnArtistDisplayName, artistDisplayName)
-                    put(SongIndexDatabaseHelper.columnSearchIndex, searchIndex)
-                    put(SongIndexDatabaseHelper.columnTitleNorm, titleNorm)
-                    put(SongIndexDatabaseHelper.columnTitleInitials, titleInitials)
-                    put(SongIndexDatabaseHelper.columnArtistInitials, artistInitials)
-                    put(SongIndexDatabaseHelper.columnIndexedAt, indexedAt)
-                }
-            val songId =
-                database.insertWithOnConflict(
-                    SongIndexDatabaseHelper.songsTable,
-                    null,
-                    values,
-                    SQLiteDatabase.CONFLICT_REPLACE,
-                )
+            val songStatement = statements.songStatement
+            songStatement.clearBindings()
+            songStatement.bindString(1, rootUri)
+            songStatement.bindString(2, file.uri.toString())
+            songStatement.bindString(3, fileName)
+            songStatement.bindString(4, title)
+            songStatement.bindString(5, artistDisplayName)
+            songStatement.bindString(6, searchIndex)
+            songStatement.bindString(7, titleNorm)
+            songStatement.bindString(8, titleInitials)
+            songStatement.bindString(9, artistInitials)
+            songStatement.bindLong(10, indexedAt)
+            val songId = songStatement.executeInsert()
+            if (songId == -1L) {
+                continue
+            }
             insertSongRelations(
-                database = database,
+                statements = statements,
                 songId = songId,
                 artists = parsedName.artistNames,
                 languages = parsedName.languages,
@@ -1198,7 +1486,7 @@ class MainActivity : FlutterActivity() {
             hanLatinTransliterator?.transliterate(normalizedSource) ?: normalizedSource
         return transliterated
             .lowercase()
-            .replace(Regex("[^a-z0-9]+"), " ")
+            .replace(nonLatinAlphaNumRegex, " ")
             .trim()
     }
 
@@ -1207,7 +1495,7 @@ class MainActivity : FlutterActivity() {
             return ""
         }
         return latinSearchText
-            .split(Regex("\\s+"))
+            .split(whitespaceRegex)
             .filter { it.isNotBlank() }
             .joinToString(separator = "") { it.first().toString() }
     }
@@ -1227,52 +1515,39 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun insertSongRelations(
-        database: SQLiteDatabase,
+        statements: SongInsertStatements,
         songId: Long,
         artists: List<String>,
         languages: List<String>,
         tags: List<String>,
     ) {
         insertRelationValues(
-            database = database,
-            table = SongIndexDatabaseHelper.songArtistsTable,
-            valueColumn = SongIndexDatabaseHelper.columnArtistName,
+            statement = statements.artistStatement,
             songId = songId,
             values = artists,
         )
         insertRelationValues(
-            database = database,
-            table = SongIndexDatabaseHelper.songLanguagesTable,
-            valueColumn = SongIndexDatabaseHelper.columnLanguage,
+            statement = statements.languageStatement,
             songId = songId,
             values = languages,
         )
         insertRelationValues(
-            database = database,
-            table = SongIndexDatabaseHelper.songTagsTable,
-            valueColumn = SongIndexDatabaseHelper.columnTag,
+            statement = statements.tagStatement,
             songId = songId,
             values = tags,
         )
     }
 
     private fun insertRelationValues(
-        database: SQLiteDatabase,
-        table: String,
-        valueColumn: String,
+        statement: SQLiteStatement,
         songId: Long,
         values: List<String>,
     ) {
         values.forEach { value ->
-            database.insertWithOnConflict(
-                table,
-                null,
-                ContentValues().apply {
-                    put(SongIndexDatabaseHelper.columnSongId, songId)
-                    put(valueColumn, value)
-                },
-                SQLiteDatabase.CONFLICT_IGNORE,
-            )
+            statement.clearBindings()
+            statement.bindLong(1, songId)
+            statement.bindString(2, value)
+            statement.executeInsert()
         }
     }
 
@@ -1386,8 +1661,8 @@ class MainActivity : FlutterActivity() {
 
     private fun normalizeFileNameForParsing(baseName: String): String {
         return baseName.trim()
-            .replace(Regex("\\s*[—–]\\s*"), "-")
-            .replace(Regex("\\s+-\\s+"), "-")
+            .replace(dashSeparatorRegex, "-")
+            .replace(spacedHyphenRegex, "-")
     }
 
     private fun normalizeArtistWhitelistValue(value: String): String {
@@ -1396,7 +1671,7 @@ class MainActivity : FlutterActivity() {
 
     private fun loadArtistHyphenWhitelist(): Set<String> {
         return runCatching {
-            assets.open("sqlite_hyphen_whitelist.yaml").bufferedReader().useLines { lines ->
+            applicationContext.assets.open("sqlite_hyphen_whitelist.yaml").bufferedReader().useLines { lines ->
                 val artistNames = linkedSetOf<String>()
                 var inArtistNames = false
                 lines.forEach { rawLine ->
@@ -1422,17 +1697,9 @@ class MainActivity : FlutterActivity() {
 
     private fun cleanTrailingNoise(segment: String): String {
         var cleaned = segment.trim()
-        val suffixPatterns =
-            listOf(
-                Regex("(?i)[ _-]*副本\\s*\\(\\d+\\)$"),
-                Regex("(?i)[ _-]*副本$"),
-                Regex("(?i)[ _-]*copy\\s*\\(\\d+\\)$"),
-                Regex("(?i)[ _-]*copy$"),
-                Regex("\\s*\\(\\d+\\)$"),
-            )
         while (cleaned.isNotEmpty()) {
             val updated =
-                suffixPatterns.fold(cleaned) { current, pattern ->
+                trailingNoiseSuffixPatterns.fold(cleaned) { current, pattern ->
                     current.replace(pattern, "")
                 }.trim()
             if (updated == cleaned) {
@@ -1445,8 +1712,22 @@ class MainActivity : FlutterActivity() {
 
     private fun normalizeKeyword(keyword: String): String {
         return normalizeSearchText(keyword)
-            .replace(Regex("\\s+"), " ")
+            .replace(whitespaceRegex, " ")
             .trim('-', '_', ' ', '.', '。', ',', '，', '(', ')', '（', '）')
+    }
+}
+
+private class SongInsertStatements(
+    val songStatement: SQLiteStatement,
+    val artistStatement: SQLiteStatement,
+    val languageStatement: SQLiteStatement,
+    val tagStatement: SQLiteStatement,
+) : Closeable {
+    override fun close() {
+        runCatching { tagStatement.close() }
+        runCatching { languageStatement.close() }
+        runCatching { artistStatement.close() }
+        runCatching { songStatement.close() }
     }
 }
 
@@ -1459,7 +1740,7 @@ private data class ParsedSongMetadata(
 )
 
 private class SongIndexDatabaseHelper(
-    context: Activity,
+    context: Context,
 ) : SQLiteOpenHelper(context, databaseName, null, databaseVersion) {
     companion object {
         const val databaseName = "ktv_song_index.db"

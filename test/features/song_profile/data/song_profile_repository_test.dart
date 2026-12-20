@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maimai_ktv/core/models/song.dart';
 import 'package:maimai_ktv/features/song_profile/data/song_profile_database.dart';
@@ -188,6 +189,106 @@ void main() {
     );
     expect(countingDatabase.frequentSnapshotQueryCount, 2);
   });
+
+  group('error visibility', () {
+    late List<String> loggedMessages;
+    late DebugPrintCallback originalDebugPrint;
+    late SongProfileRepository failingRepository;
+
+    setUp(() {
+      loggedMessages = <String>[];
+      originalDebugPrint = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message != null) {
+          loggedMessages.add(message);
+        }
+      };
+      failingRepository = SongProfileRepository(
+        database: _FailingSongProfileDatabase(StateError('disk full')),
+      );
+    });
+
+    tearDown(() {
+      debugPrint = originalDebugPrint;
+    });
+
+    test('toggleFavorite logs error details and rethrows', () async {
+      await expectLater(
+        failingRepository.toggleFavorite(song: _song('fail-fav')),
+        throwsA(isA<StateError>()),
+      );
+      expect(
+        loggedMessages,
+        contains(
+          allOf(
+            contains('SongProfileRepository.toggleFavorite failed'),
+            contains('disk full'),
+          ),
+        ),
+      );
+    });
+
+    test(
+      'write and read fallbacks log errors instead of swallowing silently',
+      () async {
+        final Song song = _song('fail-ops');
+        await failingRepository.recordSongRequested(song: song);
+        await failingRepository.recordSongStarted(song: song);
+        expect(
+          await failingRepository.loadFavoriteSongIds(<String>['a']),
+          isEmpty,
+        );
+        expect(
+          await failingRepository.queryFavoriteSongIds(
+            pageIndex: 0,
+            pageSize: 10,
+          ),
+          isEmpty,
+        );
+        expect(await failingRepository.countFavoriteSongs(), 0);
+        expect(
+          await failingRepository.queryFrequentSongIds(
+            pageIndex: 0,
+            pageSize: 10,
+          ),
+          isEmpty,
+        );
+        expect(await failingRepository.countFrequentSongs(), 0);
+
+        for (final String operation in <String>[
+          'recordSongRequested',
+          'recordSongStarted',
+          'loadFavoriteSongIds',
+          'queryFavoriteSongIds',
+          'countFavoriteSongs',
+          'queryFrequentSongIds',
+          'countFrequentSongs',
+        ]) {
+          expect(
+            loggedMessages.any(
+              (String msg) =>
+                  msg.contains('SongProfileRepository.$operation failed') &&
+                  msg.contains('disk full'),
+            ),
+            isTrue,
+            reason: 'Expected debugPrint log for $operation',
+          );
+        }
+      },
+    );
+  });
+}
+
+class _FailingSongProfileDatabase extends SongProfileDatabase {
+  _FailingSongProfileDatabase(this._error);
+
+  final Object _error;
+
+  @override
+  Future<Database> get database => Future<Database>.error(_error);
+
+  @override
+  Future<void> close() async {}
 }
 
 Future<void> _createSchema(Database database) async {

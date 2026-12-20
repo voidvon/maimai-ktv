@@ -653,6 +653,109 @@ class AppLocalizationsZh extends AppLocalizations {
   String saveQrFailed(Object error) {
     return '保存二维码失败：$error';
   }
+
+  @override
+  String get updateChecking => '正在检查更新';
+
+  @override
+  String get updateReadingVersion => '正在读取版本信息';
+
+  @override
+  String currentVersionLabel(String version) {
+    return '当前版本 $version';
+  }
+
+  @override
+  String newVersionAvailable(String version) {
+    return '发现新版本 $version';
+  }
+
+  @override
+  String get updatePlatformUnavailable => '当前平台尚未发布可用更新';
+
+  @override
+  String get updatePackageMissing => '检测到新版本，但当前平台暂未提供更新包';
+
+  @override
+  String get downloadAndInstall => '下载并安装';
+
+  @override
+  String get goToUpdate => '前往更新';
+
+  @override
+  String get updateActionNoEntry => '没有可用的更新入口';
+
+  @override
+  String get updateActionCannotOpenReleasePage => '无法打开发布页';
+
+  @override
+  String updateActionReadVersionFailed(String error) {
+    return '读取版本信息失败：$error';
+  }
+
+  @override
+  String updateActionOpenUpdateFailed(String error) {
+    return '打开更新入口失败：$error';
+  }
+
+  @override
+  String updateActionOpenReleasePageFailed(String error) {
+    return '打开发布页失败：$error';
+  }
+
+  @override
+  String get downloadPhaseQueued => '排队等待下载';
+
+  @override
+  String get downloadPhasePreparing => '准备下载';
+
+  @override
+  String get downloadPhaseCaching => '缓存云端文件';
+
+  @override
+  String get downloadPhaseCacheComplete => '缓存完成';
+
+  @override
+  String get downloadPhaseSaving => '保存到本地';
+
+  @override
+  String get downloadPhaseResuming => '继续下载';
+
+  @override
+  String get downloadPhaseResumingSave => '继续保存到本地';
+
+  @override
+  String get downloadPhasePausedWaiting => '已暂停，等待继续';
+
+  @override
+  String get downloadPhaseCachePaused => '缓存已暂停';
+
+  @override
+  String get downloadPhaseFailedRetry => '下载失败，点击继续重试';
+
+  @override
+  String get downloadErrorAuthExpired => '登录已失效，请重新登录';
+
+  @override
+  String get downloadErrorRetryLater => '下载失败，请稍后重试';
+
+  @override
+  String get downloadErrorFileUnavailable => '下载失败，文件不可用';
+
+  @override
+  String get downloadErrorServiceUnavailable => '下载失败，下载服务不可用';
+
+  @override
+  String get qrSessionMissing => '二维码会话不存在，请先刷新二维码';
+
+  @override
+  String get qrExportFailed => '无法导出二维码图片';
+
+  @override
+  String get unknownSong => '未知歌曲';
+
+  @override
+  String get unknownArtist => '未识别歌手';
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hant`).
@@ -1305,4 +1408,107 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String saveQrFailed(Object error) {
     return '儲存 QR Code 失敗：$error';
   }
+
+  @override
+  String get updateChecking => '正在檢查更新';
+
+  @override
+  String get updateReadingVersion => '正在讀取版本資訊';
+
+  @override
+  String currentVersionLabel(String version) {
+    return '目前版本 $version';
+  }
+
+  @override
+  String newVersionAvailable(String version) {
+    return '發現新版本 $version';
+  }
+
+  @override
+  String get updatePlatformUnavailable => '目前平台尚未發佈可用更新';
+
+  @override
+  String get updatePackageMissing => '偵測到新版本，但目前平台暫未提供更新套件';
+
+  @override
+  String get downloadAndInstall => '下載並安裝';
+
+  @override
+  String get goToUpdate => '前往更新';
+
+  @override
+  String get updateActionNoEntry => '沒有可用的更新入口';
+
+  @override
+  String get updateActionCannotOpenReleasePage => '無法開啟發佈頁';
+
+  @override
+  String updateActionReadVersionFailed(String error) {
+    return '讀取版本資訊失敗：$error';
+  }
+
+  @override
+  String updateActionOpenUpdateFailed(String error) {
+    return '開啟更新入口失敗：$error';
+  }
+
+  @override
+  String updateActionOpenReleasePageFailed(String error) {
+    return '開啟發佈頁失敗：$error';
+  }
+
+  @override
+  String get downloadPhaseQueued => '排隊等待下載';
+
+  @override
+  String get downloadPhasePreparing => '準備下載';
+
+  @override
+  String get downloadPhaseCaching => '快取雲端檔案';
+
+  @override
+  String get downloadPhaseCacheComplete => '快取完成';
+
+  @override
+  String get downloadPhaseSaving => '儲存到本機';
+
+  @override
+  String get downloadPhaseResuming => '繼續下載';
+
+  @override
+  String get downloadPhaseResumingSave => '繼續儲存到本機';
+
+  @override
+  String get downloadPhasePausedWaiting => '已暫停，等待繼續';
+
+  @override
+  String get downloadPhaseCachePaused => '快取已暫停';
+
+  @override
+  String get downloadPhaseFailedRetry => '下載失敗，點擊繼續重試';
+
+  @override
+  String get downloadErrorAuthExpired => '登入已失效，請重新登入';
+
+  @override
+  String get downloadErrorRetryLater => '下載失敗，請稍後重試';
+
+  @override
+  String get downloadErrorFileUnavailable => '下載失敗，檔案不可用';
+
+  @override
+  String get downloadErrorServiceUnavailable => '下載失敗，下載服務不可用';
+
+  @override
+  String get qrSessionMissing => 'QR Code 工作階段不存在，請先重新整理 QR Code';
+
+  @override
+  String get qrExportFailed => '無法匯出 QR Code 圖片';
+
+  @override
+  String get unknownSong => '未知歌曲';
+
+  @override
+  String get unknownArtist => '未識別歌手';
 }

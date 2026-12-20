@@ -8,12 +8,12 @@ import '../../../core/models/artist.dart';
 import '../../../core/models/song.dart';
 import '../../media_library/data/aggregated_library_repository.dart';
 import '../../media_library/data/baidu_pan/baidu_pan_song_download_service.dart';
-import '../../media_library/data/cloud/cloud_playback_cache.dart';
 import '../../media_library/data/cloud/cloud_song_download_service.dart';
 import '../../media_library/data/local_song_source_adapter.dart';
 import '../../media_library/data/media_library_repository.dart';
 import '../../song_profile/data/song_profile_repository.dart';
 import 'download_manager_models.dart';
+import 'download_session.dart';
 import 'download_task_store.dart';
 import 'library_session.dart';
 import 'navigation_history.dart';
@@ -37,6 +37,7 @@ class KtvController extends ChangeNotifier {
     Map<String, CloudSongDownloadService>? songDownloadServices,
     DownloadTaskStore? downloadTaskStore,
     PlaybackSessionStore? playbackSessionStore,
+    int maxConcurrentDownloads = 2,
   }) : _mediaLibraryRepository =
            mediaLibraryRepository ?? MediaLibraryRepository(),
        _songProfileRepository =
@@ -44,12 +45,6 @@ class KtvController extends ChangeNotifier {
        playerController = playerController ?? createPlayerController(),
        _playableSongResolver =
            playableSongResolver ?? const DefaultPlayableSongResolver(),
-       _songDownloadServices = _resolveSongDownloadServices(
-         playableSongResolver: playableSongResolver,
-         baiduPanSongDownloadService: baiduPanSongDownloadService,
-         songDownloadServices: songDownloadServices,
-       ),
-       _downloadTaskStore = downloadTaskStore ?? DownloadTaskStore(),
        _playbackSessionStore = playbackSessionStore ?? PlaybackSessionStore() {
     _aggregatedLibraryRepository =
         aggregatedLibraryRepository ??
@@ -59,6 +54,23 @@ class KtvController extends ChangeNotifier {
             repository: _mediaLibraryRepository,
           ),
         );
+    _downloadSession = DownloadSession(
+      songDownloadServices: _resolveSongDownloadServices(
+        playableSongResolver: playableSongResolver,
+        baiduPanSongDownloadService: baiduPanSongDownloadService,
+        songDownloadServices: songDownloadServices,
+      ),
+      downloadTaskStore: downloadTaskStore ?? DownloadTaskStore(),
+      maxConcurrentDownloads: maxConcurrentDownloads,
+      readPreferredDirectory: () => _state.scanDirectoryPath,
+      onTasksChanged: () {
+        if (!_disposed) notifyListeners();
+      },
+      onPreferredDirectoryDownloadSaved: (String directory) {
+        unawaited(_librarySession.refreshLibraryIndexInBackground(directory));
+      },
+      onSongDownloaded: _handleSongDownloaded,
+    );
     this.playerController.addListener(_handlePlayerControllerChanged);
   }
 
@@ -99,13 +111,12 @@ class KtvController extends ChangeNotifier {
   final SongProfileRepository _songProfileRepository;
   final PlayerController playerController;
   final PlayableSongResolver _playableSongResolver;
-  final Map<String, CloudSongDownloadService> _songDownloadServices;
-  final DownloadTaskStore _downloadTaskStore;
   final PlaybackSessionStore _playbackSessionStore;
+  late final DownloadSession _downloadSession;
   late final PlayableSongResolver _downloadedFirstResolver =
       DownloadedFirstSongResolver(
         downloadedPathForSong: (Song song) =>
-            _downloadedSongsByKey[buildDownloadKeyForSong(song)]?.savedPath,
+            _downloadSession.downloadedPathForSong(song),
         fallback: _playableSongResolver,
       );
   late final PlaybackQueueManager _playbackQueueManager = PlaybackQueueManager(
@@ -183,47 +194,13 @@ class KtvController extends ChangeNotifier {
   }
 
   Timer? _pendingSearchRefresh;
-  Timer? _downloadProgressSave;
-  Timer? _downloadProgressNotification;
-
-  void _notifyDownloadChanged() {
-    _downloadProgressNotification?.cancel();
-    _downloadProgressNotification = null;
-    if (!_disposed) notifyListeners();
-  }
-
-  void _scheduleDownloadProgressUpdate() {
-    if (_disposed) return;
-    _downloadProgressNotification ??= Timer(
-      const Duration(milliseconds: 150),
-      () {
-        _downloadProgressNotification = null;
-        if (!_disposed) notifyListeners();
-      },
-    );
-    // A bounded checkpoint interval also handles thousands of tiny increments.
-    _downloadProgressSave ??= Timer(const Duration(seconds: 2), () {
-      _downloadProgressSave = null;
-      unawaited(
-        _persistDownloadTasks().catchError((Object error) {
-          debugPrint('Failed to checkpoint download progress: $error');
-        }),
-      );
-    });
-  }
-
-  final Set<String> _downloadedSongKeys = <String>{};
-  final Map<String, DownloadingSongItem> _downloadTasksByKey =
-      <String, DownloadingSongItem>{};
-  final Map<String, DownloadedSongItem> _downloadedSongsByKey =
-      <String, DownloadedSongItem>{};
-  final Map<String, CloudDownloadCancellationToken>
-  _downloadCancellationTokens = <String, CloudDownloadCancellationToken>{};
   bool _lastPlaybackCompleted = false;
   bool _isHandlingPlaybackCompletion = false;
 
   MediaLibraryRepository get mediaLibraryRepository => _mediaLibraryRepository;
   KtvState get state => _state;
+  Listenable get downloadProgressListenable =>
+      _downloadSession.downloadProgressListenable;
 
   KtvRoute get route => _state.route;
   SongBookMode get songBookMode => _state.songBookMode;
@@ -247,52 +224,20 @@ class KtvController extends ChangeNotifier {
       UnmodifiableListView<Artist>(_state.libraryPageArtists);
   Set<String> get favoriteSongIds =>
       UnmodifiableSetView<String>(_state.libraryFavoriteSongIds);
-  Set<String> get downloadingSongIds => Set<String>.unmodifiable(
-    _downloadTasksByKey.values
-        .map((DownloadingSongItem item) => item.songId)
-        .toSet(),
-  );
+  Set<String> get downloadingSongIds => _downloadSession.downloadingSongIds;
+  double? downloadProgressForSong(Song song) =>
+      _downloadSession.downloadProgressForSong(song);
   Map<String, double> get downloadingSongProgressByKey =>
-      Map<String, double>.unmodifiable(<String, double>{
-        for (final DownloadingSongItem item in _downloadTasksByKey.values)
-          if (item.isDownloading || item.isPaused || item.isFailed)
-            _buildDownloadKey(
-              sourceId: item.sourceId,
-              sourceSongId: item.sourceSongId,
-            ): item.progress
-                .clamp(0, 1)
-                .toDouble(),
-      });
+      _downloadSession.downloadingSongProgressByKey;
   Map<String, DownloadTaskStatus> get downloadTaskStatusByKey =>
-      Map<String, DownloadTaskStatus>.unmodifiable(<String, DownloadTaskStatus>{
-        for (final DownloadingSongItem item in _downloadTasksByKey.values)
-          _buildDownloadKey(
-            sourceId: item.sourceId,
-            sourceSongId: item.sourceSongId,
-          ): item.status,
-      });
-  Set<String> get downloadedSongKeys =>
-      UnmodifiableSetView<String>(_downloadedSongKeys);
+      _downloadSession.downloadTaskStatusByKey;
+  Set<String> get downloadedSongKeys => _downloadSession.downloadedSongKeys;
   Set<String> get downloadableSourceIds =>
-      Set<String>.unmodifiable(_songDownloadServices.keys.toSet());
-  List<DownloadingSongItem> get downloadingSongs {
-    final List<DownloadingSongItem> items = _downloadTasksByKey.values.toList(
-      growable: false,
-    );
-    items.sort(compareDownloadingSongItems);
-    return items;
-  }
-
-  List<DownloadedSongItem> get downloadedSongs {
-    final List<DownloadedSongItem> items = _downloadedSongsByKey.values.toList(
-      growable: false,
-    );
-    items.sort(
-      (DownloadedSongItem a, DownloadedSongItem b) =>
-          b.savedAtMillis.compareTo(a.savedAtMillis),
-    );
-    return items;
-  }
+      _downloadSession.downloadableSourceIds;
+  List<DownloadingSongItem> get downloadingSongs =>
+      _downloadSession.downloadingSongs;
+  List<DownloadedSongItem> get downloadedSongs =>
+      _downloadSession.downloadedSongs;
 
   List<Song> get filteredSongs => librarySongs;
   int get libraryTotalCount => _state.libraryTotalCount;
@@ -321,60 +266,25 @@ class KtvController extends ChangeNotifier {
     }
     _didInitialize = true;
     await _librarySession.restoreSavedDirectory();
-    if (_songDownloadServices.isNotEmpty) {
-      _downloadedSongKeys.clear();
-      _downloadedSongsByKey.clear();
-      _downloadTasksByKey.clear();
-      for (final CloudSongDownloadService service
-          in _songDownloadServices.values) {
-        final List<CloudDownloadedSongRecord> records = await service
-            .loadDownloadedSongs();
-        for (final CloudDownloadedSongRecord record in records) {
-          final String key = _buildDownloadKey(
-            sourceId: record.sourceId,
-            sourceSongId: record.sourceSongId,
-          );
-          _downloadedSongKeys.add(key);
-          _downloadedSongsByKey[key] = DownloadedSongItem.fromRecord(record);
-        }
-      }
-      final List<DownloadingSongItem> storedTasks = await _downloadTaskStore
-          .loadTasks();
-      bool shouldPersistTasks = false;
-      for (final DownloadingSongItem task in storedTasks) {
-        final String key = _buildDownloadKey(
-          sourceId: task.sourceId,
-          sourceSongId: task.sourceSongId,
-        );
-        if (!_songDownloadServices.containsKey(task.sourceId) ||
-            _downloadedSongKeys.contains(key)) {
-          shouldPersistTasks = true;
-          continue;
-        }
-        final DownloadingSongItem normalizedTask = task.copyWith(
-          updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
-          status: DownloadTaskStatus.paused,
-          phaseLabel: task.isDownloading ? '已暂停，等待继续' : task.phaseLabel,
-          clearErrorMessage: task.isDownloading,
-        );
-        if (normalizedTask.status != task.status ||
-            normalizedTask.phaseLabel != task.phaseLabel ||
-            normalizedTask.errorMessage != task.errorMessage) {
-          shouldPersistTasks = true;
-        }
-        _downloadTasksByKey[key] = normalizedTask;
-      }
-      if (shouldPersistTasks) {
-        await _persistDownloadTasks();
-      }
-    }
+    await _downloadSession.initialize();
     if (_disposed) return;
     await restorePlaybackSessionIfNeeded(force: true);
     if (_disposed) return;
-    if (_songDownloadServices.isNotEmpty) {
+    if (_downloadSession.hasDownloadServices) {
       notifyListeners();
     }
+    unawaited(_clearExpiredPlaybackCaches());
     unawaited(_librarySession.refreshConfiguredSources());
+  }
+
+  Future<void> _clearExpiredPlaybackCaches() async {
+    if (_playableSongResolver case final CachePrunableSongResolver prunable) {
+      try {
+        await prunable.clearExpiredCaches();
+      } catch (error) {
+        debugPrint('Failed to prune expired playback caches: $error');
+      }
+    }
   }
 
   void setSearchQuery(String query) {
@@ -546,223 +456,40 @@ class KtvController extends ChangeNotifier {
     await _reloadSongProfileDrivenPageIfNeeded();
   }
 
-  Future<CloudSongDownloadResult> downloadSongToLocal(Song song) async {
-    if (_disposed) throw StateError('下载控制器已关闭');
-    if (!supportsDownload(song)) throw StateError('下载服务未启用');
-    final String downloadKey = _buildDownloadKey(
-      sourceId: song.sourceId,
-      sourceSongId: song.sourceSongId,
-    );
-    final DownloadingSongItem? existingTask = _downloadTasksByKey[downloadKey];
-    if (existingTask != null) {
-      if (existingTask.isDownloading) {
-        throw StateError('这首歌曲正在下载中');
-      }
-      return resumeDownload(
-        sourceId: song.sourceId,
-        sourceSongId: song.sourceSongId,
-        song: song,
-      );
-    }
-
-    final int now = DateTime.now().millisecondsSinceEpoch;
-    final String? preferredDirectory = _state.scanDirectoryPath;
-    final DownloadingSongItem task = DownloadingSongItem(
-      songId: song.songId,
-      sourceId: song.sourceId,
-      sourceSongId: song.sourceSongId,
-      title: song.title,
-      artist: song.artist,
-      startedAtMillis: now,
-      updatedAtMillis: now,
-      preferredDirectory: preferredDirectory,
-    );
-    _downloadTasksByKey[downloadKey] = task;
-    return _runDownload(task: task, song: song);
-  }
+  Future<CloudSongDownloadResult> downloadSongToLocal(Song song) =>
+      _downloadSession.downloadSongToLocal(song);
 
   Future<CloudSongDownloadResult> resumeDownload({
     required String sourceId,
     required String sourceSongId,
     Song? song,
-  }) async {
-    if (_disposed) throw StateError('下载控制器已关闭');
-    if (song != null &&
-        (song.sourceId != sourceId || song.sourceSongId != sourceSongId)) {
-      throw ArgumentError('恢复歌曲与下载任务不匹配');
-    }
-    final String downloadKey = _buildDownloadKey(
-      sourceId: sourceId,
-      sourceSongId: sourceSongId,
-    );
-    final DownloadingSongItem? existingTask = _downloadTasksByKey[downloadKey];
-    if (existingTask == null) {
-      throw StateError('未找到可恢复的下载任务');
-    }
-    if (existingTask.isDownloading) {
-      throw StateError('这首歌曲正在下载中');
-    }
-    final int now = DateTime.now().millisecondsSinceEpoch;
-    final DownloadingSongItem nextTask = existingTask.copyWith(
-      updatedAtMillis: now,
-      status: DownloadTaskStatus.downloading,
-      phaseLabel: existingTask.progress >= 0.8 ? '继续保存到本地' : '继续下载',
-      clearErrorMessage: true,
-    );
-    _downloadTasksByKey[downloadKey] = nextTask;
-    return _runDownload(task: nextTask, song: song ?? existingTask.toSong());
-  }
+  }) => _downloadSession.resumeDownload(
+    sourceId: sourceId,
+    sourceSongId: sourceSongId,
+    song: song,
+  );
 
-  Future<CloudSongDownloadResult> _runDownload({
-    required DownloadingSongItem task,
-    required Song song,
-  }) async {
-    final CloudSongDownloadService? downloader =
-        _songDownloadServices[song.sourceId];
-    if (downloader == null) {
-      throw StateError('${song.sourceId} 下载服务未启用');
-    }
-    final String downloadKey = _buildDownloadKey(
-      sourceId: song.sourceId,
-      sourceSongId: song.sourceSongId,
-    );
-    final CloudDownloadCancellationToken cancellationToken =
-        CloudDownloadCancellationToken();
-    _downloadCancellationTokens[downloadKey] = cancellationToken;
-    try {
-      await _persistDownloadTasks();
-      _notifyDownloadChanged();
-      cancellationToken.throwIfCancelled();
-      final String? preferredDirectory =
-          task.preferredDirectory ?? _state.scanDirectoryPath;
-      final CloudSongDownloadResult result = await downloader.downloadSong(
-        song: song,
-        preferredDirectory: preferredDirectory,
-        cancellationToken: cancellationToken,
-        onProgress: (CloudDownloadProgress progress) {
-          final DownloadingSongItem? current = _downloadTasksByKey[downloadKey];
-          if (_disposed || current == null) {
-            return;
-          }
-          final DownloadingSongItem nextTask = current.copyWith(
-            updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
-            status: DownloadTaskStatus.downloading,
-            progress: progress.value,
-            phaseLabel: progress.phaseLabel,
-            clearErrorMessage: true,
-          );
-          _downloadTasksByKey[downloadKey] = nextTask;
-          _scheduleDownloadProgressUpdate();
-        },
-      );
-      if (result.usedPreferredDirectory &&
-          preferredDirectory != null &&
-          preferredDirectory.trim().isNotEmpty) {
-        unawaited(
-          _librarySession.refreshLibraryIndexInBackground(preferredDirectory),
-        );
-      }
-      _downloadedSongKeys.add(downloadKey);
-      _downloadedSongsByKey[downloadKey] = DownloadedSongItem(
-        sourceId: song.sourceId,
-        sourceSongId: song.sourceSongId,
-        title: song.title,
-        artist: song.artist,
-        savedPath: result.savedPath,
-        savedAtMillis: DateTime.now().millisecondsSinceEpoch,
-      );
-      _downloadTasksByKey.remove(downloadKey);
-      await _persistDownloadTasks();
-      if (!_disposed) {
-        _notifyDownloadChanged();
-        if (_state.queuedSongs.any(
-          (item) => buildDownloadKeyForSong(item) == downloadKey,
-        )) {
-          _hasReadyDownload = true;
-          _scheduleReadyDownload();
-        }
-      }
-      return result;
-    } on CloudDownloadPausedException {
-      final DownloadingSongItem? current = _downloadTasksByKey[downloadKey];
-      if (current != null) {
-        _downloadTasksByKey[downloadKey] = current.copyWith(
-          updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
-          status: DownloadTaskStatus.paused,
-          phaseLabel: current.progress >= 0.8 ? '已暂停，等待继续' : '缓存已暂停',
-          clearErrorMessage: true,
-        );
-        await _persistDownloadTasks();
-      }
-      _notifyDownloadChanged();
-      rethrow;
-    } on CloudDownloadCancelledException {
-      _downloadTasksByKey.remove(downloadKey);
-      await _persistDownloadTasks();
-      _notifyDownloadChanged();
-      rethrow;
-    } catch (error) {
-      final DownloadingSongItem? current = _downloadTasksByKey[downloadKey];
-      if (current != null) {
-        _downloadTasksByKey[downloadKey] = current.copyWith(
-          updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
-          status: DownloadTaskStatus.failed,
-          phaseLabel: '下载失败，点击继续重试',
-          errorMessage: error.toString(),
-        );
-        await _persistDownloadTasks();
-      }
-      _notifyDownloadChanged();
-      rethrow;
-    } finally {
-      _downloadCancellationTokens.remove(downloadKey);
-    }
-  }
-
-  void pauseDownload({required String sourceId, required String sourceSongId}) {
-    final String downloadKey = _buildDownloadKey(
-      sourceId: sourceId,
-      sourceSongId: sourceSongId,
-    );
-    _downloadCancellationTokens[downloadKey]?.pause();
-  }
+  void pauseDownload({
+    required String sourceId,
+    required String sourceSongId,
+  }) => _downloadSession.pauseDownload(
+    sourceId: sourceId,
+    sourceSongId: sourceSongId,
+  );
 
   void cancelDownload({
     required String sourceId,
     required String sourceSongId,
-  }) {
-    final String downloadKey = _buildDownloadKey(
-      sourceId: sourceId,
-      sourceSongId: sourceSongId,
-    );
-    final CloudDownloadCancellationToken? token =
-        _downloadCancellationTokens[downloadKey];
-    if (token != null) {
-      token.cancel();
-      return;
-    }
-    final DownloadingSongItem? task = _downloadTasksByKey.remove(downloadKey);
-    if (task != null) {
-      final CloudSongDownloadService? downloader =
-          _songDownloadServices[task.sourceId];
-      if (downloader != null) {
-        unawaited(
-          downloader.deletePartialDownload(
-            song: task.toSong(),
-            preferredDirectory: task.preferredDirectory,
-          ),
-        );
-      }
-      unawaited(_persistDownloadTasks());
-      _notifyDownloadChanged();
-    }
-  }
+  }) => _downloadSession.cancelDownload(
+    sourceId: sourceId,
+    sourceSongId: sourceSongId,
+  );
 
   Future<void> deleteDownloadedSong({
     required String sourceId,
     required String sourceSongId,
   }) => _schedulePlayback(() async {
-    final String downloadKey = _buildDownloadKey(
+    final String downloadKey = DownloadSession.buildDownloadKey(
       sourceId: sourceId,
       sourceSongId: sourceSongId,
     );
@@ -770,19 +497,14 @@ class KtvController extends ChangeNotifier {
         ((_state.queuedSongs.isNotEmpty &&
                 buildDownloadKeyForSong(_state.queuedSongs.first) ==
                     downloadKey) ||
-            _downloadedSongsByKey[downloadKey]?.savedPath ==
+            _downloadSession.downloadedPathForKey(downloadKey) ==
                 playerController.currentMediaPath)) {
       throw StateError('歌曲正在播放或暂停中，请切歌或停止播放后再删除下载');
     }
-    final CloudSongDownloadService? downloader =
-        _songDownloadServices[sourceId];
-    if (downloader == null) {
-      throw StateError('$sourceId 下载服务未启用');
-    }
-    await downloader.deleteDownloadedSong(sourceSongId: sourceSongId);
-    _downloadedSongKeys.remove(downloadKey);
-    _downloadedSongsByKey.remove(downloadKey);
-    if (!_disposed) notifyListeners();
+    await _downloadSession.deleteDownloadedSong(
+      sourceId: sourceId,
+      sourceSongId: sourceSongId,
+    );
   });
 
   Future<void> prioritizeQueuedSong(Song song) => _schedulePlayback(() async {
@@ -843,6 +565,7 @@ class KtvController extends ChangeNotifier {
     final bool isFavorite = await _songProfileRepository.toggleFavorite(
       song: song,
     );
+    if (_disposed) return;
     final Set<String> nextFavoriteSongIds = _state.libraryFavoriteSongIds
         .toSet();
     if (isFavorite) {
@@ -996,27 +719,27 @@ class KtvController extends ChangeNotifier {
     );
   }
 
-  String buildDownloadKeyForSong(Song song) {
-    return _buildDownloadKey(
-      sourceId: song.sourceId,
-      sourceSongId: song.sourceSongId,
-    );
-  }
+  String buildDownloadKeyForSong(Song song) =>
+      _downloadSession.buildDownloadKeyForSong(song);
 
-  bool supportsDownload(Song song) {
-    return _songDownloadServices.containsKey(song.sourceId);
-  }
+  bool supportsDownload(Song song) => _downloadSession.supportsDownload(song);
 
-  bool isSongDownloaded(Song song) {
-    return _downloadedSongKeys.contains(buildDownloadKeyForSong(song));
-  }
+  bool isSongDownloaded(Song song) => _downloadSession.isSongDownloaded(song);
 
-  bool isSongPlayable(Song song) {
-    return !supportsDownload(song) || isSongDownloaded(song);
-  }
+  bool isSongPlayable(Song song) =>
+      !supportsDownload(song) || isSongDownloaded(song);
 
-  DownloadingSongItem? findDownloadTaskForSong(Song song) {
-    return _downloadTasksByKey[buildDownloadKeyForSong(song)];
+  DownloadingSongItem? findDownloadTaskForSong(Song song) =>
+      _downloadSession.findDownloadTaskForSong(song);
+
+  void _handleSongDownloaded(String downloadKey) {
+    if (_disposed) return;
+    if (_state.queuedSongs.any(
+      (Song item) => buildDownloadKeyForSong(item) == downloadKey,
+    )) {
+      _hasReadyDownload = true;
+      _scheduleReadyDownload();
+    }
   }
 
   List<Song> _normalizeQueuedSongs(List<Song> queuedSongs) {
@@ -1058,21 +781,6 @@ class KtvController extends ChangeNotifier {
       }
     }
     return true;
-  }
-
-  String _buildDownloadKey({
-    required String sourceId,
-    required String sourceSongId,
-  }) {
-    return '$sourceId::${sourceSongId.trim()}';
-  }
-
-  Future<void> _persistDownloadTasks() {
-    _downloadProgressSave?.cancel();
-    _downloadProgressSave = null;
-    return _downloadTaskStore.saveTasks(
-      _downloadTasksByKey.values.toList(growable: false),
-    );
   }
 
   void _handlePlayerControllerChanged() {
@@ -1121,11 +829,7 @@ class KtvController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    _downloadProgressSave?.cancel();
-    _downloadProgressNotification?.cancel();
-    for (final token in _downloadCancellationTokens.values) {
-      token.pause();
-    }
+    _downloadSession.dispose();
     _librarySession.dispose();
     _pendingSearchRefresh?.cancel();
     unawaited(_songProfileRepository.close());

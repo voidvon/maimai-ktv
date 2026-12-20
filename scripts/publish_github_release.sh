@@ -56,10 +56,27 @@ EOF
 load_release_env() {
   local env_file="${RELEASE_ENV_FILE:-${DEFAULT_RELEASE_ENV_FILE}}"
   if [[ -f "${env_file}" ]]; then
+    local prev_baidu_pan_app_id="${BAIDU_PAN_APP_ID:-}"
+    local prev_baidu_pan_app_key="${BAIDU_PAN_APP_KEY:-}"
+    local prev_baidu_pan_secret_key="${BAIDU_PAN_SECRET_KEY:-}"
+    local prev_baidu_pan_sign_key="${BAIDU_PAN_SIGN_KEY:-}"
     set -a
     # shellcheck disable=SC1090
     source "${env_file}"
     set +a
+    # Preserve pre-exported BAIDU_PAN_* values when the env file leaves them blank.
+    if [[ -z "${BAIDU_PAN_APP_ID:-}" && -n "${prev_baidu_pan_app_id}" ]]; then
+      export BAIDU_PAN_APP_ID="${prev_baidu_pan_app_id}"
+    fi
+    if [[ -z "${BAIDU_PAN_APP_KEY:-}" && -n "${prev_baidu_pan_app_key}" ]]; then
+      export BAIDU_PAN_APP_KEY="${prev_baidu_pan_app_key}"
+    fi
+    if [[ -z "${BAIDU_PAN_SECRET_KEY:-}" && -n "${prev_baidu_pan_secret_key}" ]]; then
+      export BAIDU_PAN_SECRET_KEY="${prev_baidu_pan_secret_key}"
+    fi
+    if [[ -z "${BAIDU_PAN_SIGN_KEY:-}" && -n "${prev_baidu_pan_sign_key}" ]]; then
+      export BAIDU_PAN_SIGN_KEY="${prev_baidu_pan_sign_key}"
+    fi
   fi
 }
 

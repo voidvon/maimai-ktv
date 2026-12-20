@@ -1,6 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
+import '../cloud/file_cloud_playback_cache_support.dart';
 import 'baidu_pan_auth_repository.dart';
 import 'baidu_pan_auth_store.dart';
 import 'baidu_pan_models.dart';
@@ -12,7 +16,7 @@ class BaiduPanOAuthRepository implements BaiduPanAuthRepository {
     HttpClient? httpClient,
   }) : _appCredentials = appCredentials,
        _authStore = authStore,
-       _httpClient = httpClient ?? HttpClient();
+       _httpClient = httpClient ?? configureCloudHttpClient(HttpClient());
 
   static const String _authorizeEndpoint =
       'https://openapi.baidu.com/oauth/2.0/authorize';
@@ -25,6 +29,8 @@ class BaiduPanOAuthRepository implements BaiduPanAuthRepository {
   final BaiduPanAppCredentials _appCredentials;
   final BaiduPanAuthStore _authStore;
   final HttpClient _httpClient;
+  Future<BaiduPanAuthToken>? _pendingRefresh;
+  int _authEpoch = 0;
 
   @override
   Future<BaiduPanDeviceCodeSession> createDeviceCodeSession() async {
@@ -44,12 +50,15 @@ class BaiduPanOAuthRepository implements BaiduPanAuthRepository {
         int.tryParse(json['expires_in']?.toString() ?? '') ?? 0;
     final int intervalSeconds =
         int.tryParse(json['interval']?.toString() ?? '') ?? 5;
-    if (deviceCode.isEmpty ||
-        userCode.isEmpty ||
-        verificationUrl.isEmpty ||
-        qrcodeUrl.isEmpty ||
-        expiresIn <= 0) {
-      throw StateError('百度网盘设备码响应缺少关键字段: $json');
+    final List<String> missingFields = <String>[
+      if (deviceCode.isEmpty) 'device_code',
+      if (userCode.isEmpty) 'user_code',
+      if (verificationUrl.isEmpty) 'verification_url',
+      if (qrcodeUrl.isEmpty) 'qrcode_url',
+      if (expiresIn <= 0) 'expires_in',
+    ];
+    if (missingFields.isNotEmpty) {
+      throw StateError('百度网盘设备码响应缺少关键字段: ${missingFields.join(', ')}');
     }
     return BaiduPanDeviceCodeSession(
       deviceCode: deviceCode,
@@ -116,6 +125,8 @@ class BaiduPanOAuthRepository implements BaiduPanAuthRepository {
 
   @override
   Future<void> logout() {
+    _authEpoch += 1;
+    _pendingRefresh = null;
     return _authStore.clearToken();
   }
 
@@ -128,8 +139,7 @@ class BaiduPanOAuthRepository implements BaiduPanAuthRepository {
     if (!token.willExpireWithin(_refreshThreshold)) {
       return token.accessToken;
     }
-    final BaiduPanAuthToken refreshedToken = await _refreshToken(token);
-    await _authStore.writeToken(refreshedToken);
+    final BaiduPanAuthToken refreshedToken = await _refreshAndStoreToken(token);
     return refreshedToken.accessToken;
   }
 
@@ -143,10 +153,10 @@ class BaiduPanOAuthRepository implements BaiduPanAuthRepository {
       return true;
     }
     try {
-      final BaiduPanAuthToken refreshedToken = await _refreshToken(token);
-      await _authStore.writeToken(refreshedToken);
+      await _refreshAndStoreToken(token);
       return true;
-    } catch (_) {
+    } catch (error) {
+      debugPrint('Failed to refresh Baidu Pan session: $error');
       return false;
     }
   }
@@ -154,6 +164,36 @@ class BaiduPanOAuthRepository implements BaiduPanAuthRepository {
   @override
   Future<BaiduPanAuthToken?> readToken() {
     return _authStore.readToken();
+  }
+
+  Future<BaiduPanAuthToken> _refreshAndStoreToken(BaiduPanAuthToken token) {
+    final Future<BaiduPanAuthToken>? existing = _pendingRefresh;
+    if (existing != null) {
+      return existing;
+    }
+    final int epoch = _authEpoch;
+    late final Future<BaiduPanAuthToken> refreshFuture;
+    refreshFuture = _performRefreshAndStore(token, epoch: epoch).whenComplete(
+      () {
+        if (identical(_pendingRefresh, refreshFuture)) {
+          _pendingRefresh = null;
+        }
+      },
+    );
+    _pendingRefresh = refreshFuture;
+    return refreshFuture;
+  }
+
+  Future<BaiduPanAuthToken> _performRefreshAndStore(
+    BaiduPanAuthToken token, {
+    required int epoch,
+  }) async {
+    final BaiduPanAuthToken refreshedToken = await _refreshToken(token);
+    if (epoch != _authEpoch) {
+      throw const BaiduPanUnauthorizedException('百度网盘登录状态已退出');
+    }
+    await _authStore.writeToken(refreshedToken);
+    return refreshedToken;
   }
 
   Future<BaiduPanAuthToken> _refreshToken(BaiduPanAuthToken token) {
@@ -252,15 +292,50 @@ class BaiduPanOAuthRepository implements BaiduPanAuthRepository {
     bool allowErrorResponse = false,
   }) async {
     final String payload = await response.transform(utf8.decoder).join();
-    final Object? decoded = payload.trim().isEmpty ? null : jsonDecode(payload);
+    final String trimmedPayload = payload.trim();
+    final Object? decoded = _tryDecodeJson(trimmedPayload);
     if (!allowErrorResponse &&
         (response.statusCode < 200 || response.statusCode >= 300)) {
+      final String errorSummary = _extractSafeErrorSummary(decoded);
+      final String suffix = errorSummary.isEmpty ? '' : ': $errorSummary';
       throw HttpException(
-        '百度网盘 token 接口返回异常: ${response.statusCode} $payload',
+        '百度网盘 token 接口返回异常: ${response.statusCode}$suffix',
         uri: uri,
       );
     }
+    if (trimmedPayload.isNotEmpty &&
+        trimmedPayload != 'null' &&
+        decoded == null) {
+      throw const FormatException('百度网盘接口响应不是有效的 JSON');
+    }
     return _readJsonObject(decoded);
+  }
+
+  Object? _tryDecodeJson(String trimmedPayload) {
+    if (trimmedPayload.isEmpty) {
+      return null;
+    }
+    try {
+      return jsonDecode(trimmedPayload);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  String _extractSafeErrorSummary(Object? decoded) {
+    if (decoded is! Map) {
+      return '';
+    }
+    final String error = decoded['error']?.toString().trim() ?? '';
+    final String description =
+        decoded['error_description']?.toString().trim() ?? '';
+    if (error.isNotEmpty && description.isNotEmpty) {
+      return '$error ($description)';
+    }
+    if (error.isNotEmpty) {
+      return error;
+    }
+    return description;
   }
 
   BaiduPanAuthToken _parseAuthToken(Map<String, Object?> json) {
@@ -268,8 +343,13 @@ class BaiduPanOAuthRepository implements BaiduPanAuthRepository {
     final String refreshToken = json['refresh_token']?.toString() ?? '';
     final int expiresIn =
         int.tryParse(json['expires_in']?.toString() ?? '') ?? 0;
-    if (accessToken.isEmpty || refreshToken.isEmpty || expiresIn <= 0) {
-      throw StateError('百度网盘 token 响应缺少关键字段: $json');
+    final List<String> missingFields = <String>[
+      if (accessToken.isEmpty) 'access_token',
+      if (refreshToken.isEmpty) 'refresh_token',
+      if (expiresIn <= 0) 'expires_in',
+    ];
+    if (missingFields.isNotEmpty) {
+      throw StateError('百度网盘 token 响应缺少关键字段: ${missingFields.join(', ')}');
     }
     return BaiduPanAuthToken(
       accessToken: accessToken,

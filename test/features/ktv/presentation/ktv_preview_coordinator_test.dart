@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -107,6 +109,129 @@ void main() {
       expect(orientationCalls.last, isEmpty);
     },
   );
+
+  testWidgets(
+    'dispose before scheduled post-frame viewport sync does not throw or notify',
+    (WidgetTester tester) async {
+      final KtvPreviewCoordinator coordinator = KtvPreviewCoordinator(
+        controller: _TestPlayerController(),
+        routeResolver: () => KtvRoute.home,
+      );
+      int notifications = 0;
+      coordinator.addListener(() => notifications += 1);
+
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: SizedBox(
+            width: 800,
+            height: 600,
+            child: Stack(
+              key: coordinator.shellStackKey,
+              children: <Widget>[
+                Positioned(
+                  left: 16,
+                  top: 24,
+                  width: 320,
+                  height: 180,
+                  child: SizedBox(key: coordinator.previewAnchorKey),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      coordinator.schedulePreviewViewportSync();
+      coordinator.dispose();
+
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(notifications, 0);
+      expect(coordinator.previewViewportRect, isNull);
+    },
+  );
+
+  testWidgets(
+    'dispose during in-flight enterPreviewFullscreen does not throw or apply platform state',
+    (WidgetTester tester) async {
+      final List<String> platformMethods = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (
+            MethodCall methodCall,
+          ) {
+            platformMethods.add(methodCall.method);
+            return SynchronousFuture<Object?>(null);
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      final Completer<void> enterCompleter = Completer<void>();
+      final KtvPreviewCoordinator coordinator = KtvPreviewCoordinator(
+        controller: _TestPlayerController(),
+        routeResolver: () => KtvRoute.home,
+        fullscreenDelegate: _CompleterPreviewFullscreenDelegate(
+          onSetFullscreen: (_) => enterCompleter.future,
+        ),
+      );
+
+      final Future<void> enterFuture = coordinator.enterPreviewFullscreen();
+      coordinator.dispose();
+      enterCompleter.complete();
+
+      await enterFuture;
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(platformMethods, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'dispose during in-flight exitPreviewFullscreen does not throw or restore orientation',
+    (WidgetTester tester) async {
+      final List<String> platformMethods = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (
+            MethodCall methodCall,
+          ) {
+            platformMethods.add(methodCall.method);
+            return SynchronousFuture<Object?>(null);
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      final Completer<void> exitCompleter = Completer<void>();
+      final KtvPreviewCoordinator coordinator = KtvPreviewCoordinator(
+        controller: _TestPlayerController(),
+        routeResolver: () => KtvRoute.home,
+        fullscreenDelegate: _CompleterPreviewFullscreenDelegate(
+          onSetFullscreen: (bool enabled) =>
+              enabled ? Future<void>.value() : exitCompleter.future,
+        ),
+      );
+
+      await coordinator.enterPreviewFullscreen(
+        entryOrientation: Orientation.portrait,
+      );
+      await tester.pump();
+      platformMethods.clear();
+
+      final Future<void> exitFuture = coordinator.exitPreviewFullscreen();
+      coordinator.dispose();
+      exitCompleter.complete();
+
+      await exitFuture;
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(platformMethods, isEmpty);
+    },
+  );
 }
 
 class _TestPlayerController extends PlayerController {
@@ -138,5 +263,16 @@ class FakePreviewFullscreenDelegate extends PreviewFullscreenDelegate {
   @override
   Future<void> setVideoFullscreen({required bool enabled}) async {
     values.add(enabled);
+  }
+}
+
+class _CompleterPreviewFullscreenDelegate extends PreviewFullscreenDelegate {
+  _CompleterPreviewFullscreenDelegate({required this.onSetFullscreen});
+
+  final Future<void> Function(bool enabled) onSetFullscreen;
+
+  @override
+  Future<void> setVideoFullscreen({required bool enabled}) {
+    return onSetFullscreen(enabled);
   }
 }

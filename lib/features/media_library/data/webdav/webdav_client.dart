@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:xml/xml.dart';
 
 import '../cloud/cloud_playback_cache.dart';
+import '../cloud/file_cloud_playback_cache_support.dart';
 import 'webdav_credential_store.dart';
 import 'webdav_models.dart';
 import 'webdav_network_policy.dart';
@@ -24,6 +25,9 @@ class WebDavClient {
   final WebDavSourceConfigStore _configStore;
   final WebDavCredentialStore _credentialStore;
   final WebDavHttpClientFactory _httpClientFactory;
+
+  HttpClient _createHttpClient() =>
+      configureCloudHttpClient(_httpClientFactory());
 
   Future<void> testConnection({
     WebDavSourceConfig? config,
@@ -53,29 +57,35 @@ class WebDavClient {
 
   Future<List<WebDavRemoteFile>> scanRoot(String rootPath) async {
     final _WebDavConnection connection = await _resolveConnection();
+    final HttpClient client = _createHttpClient();
     final List<WebDavRemoteFile> files = <WebDavRemoteFile>[];
     final List<String> pendingDirectories = <String>[
       _normalizeRemotePath(rootPath),
     ];
     final Set<String> visitedDirectories = <String>{};
 
-    while (pendingDirectories.isNotEmpty) {
-      final String directory = pendingDirectories.removeLast();
-      if (!visitedDirectories.add(directory)) {
-        continue;
-      }
-      final List<WebDavRemoteFile> children = await _propfind(
-        connection,
-        directory,
-      );
-      for (final WebDavRemoteFile child in children) {
-        files.add(child);
-        if (child.isDirectory) {
-          pendingDirectories.add(child.path);
+    try {
+      while (pendingDirectories.isNotEmpty) {
+        final String directory = pendingDirectories.removeLast();
+        if (!visitedDirectories.add(directory)) {
+          continue;
+        }
+        final List<WebDavRemoteFile> children = await _propfind(
+          connection,
+          directory,
+          httpClient: client,
+        );
+        for (final WebDavRemoteFile child in children) {
+          files.add(child);
+          if (child.isDirectory) {
+            pendingDirectories.add(child.path);
+          }
         }
       }
+      return files;
+    } finally {
+      client.close(force: true);
     }
-    return files;
   }
 
   Future<WebDavRemoteFile> getFileMeta(String remotePath) async {
@@ -99,55 +109,80 @@ class WebDavClient {
     CloudDownloadCancellationToken? cancellationToken,
   }) async {
     final _WebDavConnection connection = await _resolveConnection();
-    final HttpClient client = _httpClientFactory();
+    final HttpClient client = _createHttpClient();
     try {
       await targetFile.parent.create(recursive: true);
-      int existingBytes = await targetFile.exists()
-          ? await targetFile.length()
-          : 0;
-      final HttpClientRequest request = await client.getUrl(
-        _buildRemoteUri(connection.config, remotePath),
-      );
-      _applyAuthorization(request, connection);
-      request.followRedirects = true;
-      request.maxRedirects = 5;
-      if (existingBytes > 0) {
-        request.headers.set(HttpHeaders.rangeHeader, 'bytes=$existingBytes-');
-      }
-      final HttpClientResponse response = await request.close();
-      if (response.statusCode != HttpStatus.ok &&
-          response.statusCode != HttpStatus.partialContent) {
-        await response.drain<void>();
-        throw WebDavException('下载失败', statusCode: response.statusCode);
-      }
+      for (int attempt = 0; attempt < 2; attempt++) {
+        cancellationToken?.throwIfCancelled();
+        int existingBytes = await targetFile.exists()
+            ? await targetFile.length()
+            : 0;
+        final HttpClientRequest request = await client.getUrl(
+          _buildRemoteUri(connection.config, remotePath),
+        );
+        _applyAuthorization(request, connection);
+        request.followRedirects = true;
+        request.maxRedirects = 5;
+        if (existingBytes > 0) {
+          request.headers.set(HttpHeaders.rangeHeader, 'bytes=$existingBytes-');
+        }
+        final HttpClientResponse response = await request.close();
+        if (response.statusCode == HttpStatus.requestedRangeNotSatisfiable &&
+            existingBytes > 0 &&
+            attempt == 0) {
+          await response.drain<void>();
+          if (await targetFile.exists()) {
+            await targetFile.delete();
+          }
+          continue;
+        }
+        if (response.statusCode != HttpStatus.ok &&
+            response.statusCode != HttpStatus.partialContent) {
+          await response.drain<void>();
+          throw WebDavException('下载失败', statusCode: response.statusCode);
+        }
 
-      final bool append =
-          response.statusCode == HttpStatus.partialContent && existingBytes > 0;
-      if (!append) {
-        existingBytes = 0;
-      }
-      final int responseBytes = response.contentLength;
-      final int totalBytes = responseBytes < 0
-          ? 0
-          : existingBytes + responseBytes;
-      int receivedBytes = existingBytes;
-      final IOSink sink = targetFile.openWrite(
-        mode: append ? FileMode.append : FileMode.write,
-      );
-      try {
-        await for (final List<int> chunk in response) {
-          cancellationToken?.throwIfCancelled();
-          sink.add(chunk);
-          receivedBytes += chunk.length;
+        final bool append =
+            response.statusCode == HttpStatus.partialContent &&
+            existingBytes > 0;
+        if (!append && existingBytes > 0) {
+          await targetFile.delete();
+          existingBytes = 0;
+        }
+        final int responseBytes = response.contentLength;
+        final int totalBytes = responseBytes < 0
+            ? -1
+            : existingBytes + responseBytes;
+        int receivedBytes = existingBytes;
+        final RandomAccessFile writer = await targetFile.open(
+          mode: append ? FileMode.writeOnlyAppend : FileMode.write,
+        );
+        try {
           if (totalBytes > 0) {
             onProgress?.call((receivedBytes / totalBytes).clamp(0, 1));
           }
+          await for (final List<int> chunk in response) {
+            cancellationToken?.throwIfCancelled();
+            await writer.writeFrom(chunk);
+            receivedBytes += chunk.length;
+            if (totalBytes > 0) {
+              onProgress?.call((receivedBytes / totalBytes).clamp(0, 1));
+            }
+          }
+          cancellationToken?.throwIfCancelled();
+          await writer.flush();
+        } finally {
+          await writer.close();
         }
-        await sink.flush();
-      } finally {
-        await sink.close();
+        if (totalBytes > 0 && receivedBytes != totalBytes) {
+          if (receivedBytes > totalBytes && await targetFile.exists()) {
+            await targetFile.delete();
+          }
+          throw WebDavException('下载不完整：$receivedBytes / $totalBytes 字节');
+        }
+        onProgress?.call(1);
+        return;
       }
-      onProgress?.call(1);
     } finally {
       client.close(force: true);
     }
@@ -158,8 +193,10 @@ class WebDavClient {
     String remotePath, {
     int depth = 1,
     bool includeSelf = false,
+    HttpClient? httpClient,
   }) async {
-    final HttpClient client = _httpClientFactory();
+    final bool ownsClient = httpClient == null;
+    final HttpClient client = httpClient ?? _createHttpClient();
     final String normalizedRequestPath = _normalizeRemotePath(remotePath);
     try {
       final HttpClientRequest request = await client.openUrl(
@@ -211,7 +248,9 @@ class WebDavClient {
       }
       return result;
     } finally {
-      client.close(force: true);
+      if (ownsClient) {
+        client.close(force: true);
+      }
     }
   }
 

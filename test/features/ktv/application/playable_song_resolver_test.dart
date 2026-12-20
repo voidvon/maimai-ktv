@@ -72,6 +72,66 @@ void main() {
     expect(result.displayName, 'cloud-cache.mp4');
     expect(result.cacheHit, isTrue);
   });
+
+  test(
+    'clearExpiredCaches deduplicates shared cache instances and tolerates failures',
+    () async {
+      final _CountingCloudPlaybackCache sharedCache =
+          _CountingCloudPlaybackCache();
+      final _CountingCloudPlaybackCache failingCache =
+          _CountingCloudPlaybackCache(shouldThrow: true);
+      final _CountingCloudPlaybackCache secondCache =
+          _CountingCloudPlaybackCache();
+
+      final DefaultPlayableSongResolver resolver = DefaultPlayableSongResolver(
+        cloudPlaybackCaches: <String, CloudPlaybackCache>{
+          'webdav': sharedCache,
+          'webdav_alias': sharedCache,
+          'failing': failingCache,
+          'smb': secondCache,
+        },
+      );
+      final DownloadedFirstSongResolver wrapped = DownloadedFirstSongResolver(
+        downloadedPathForSong: (_) => null,
+        fallback: resolver,
+      );
+
+      await wrapped.clearExpiredCaches();
+
+      expect(sharedCache.clearCalls, 1);
+      expect(failingCache.clearCalls, 1);
+      expect(secondCache.clearCalls, 1);
+    },
+  );
+}
+
+class _CountingCloudPlaybackCache implements CloudPlaybackCache {
+  _CountingCloudPlaybackCache({this.shouldThrow = false});
+
+  final bool shouldThrow;
+  int clearCalls = 0;
+
+  @override
+  Future<CloudCachedMedia> resolve({
+    required Song song,
+    required String sourceSongId,
+    void Function(double progress)? onProgress,
+    CloudDownloadCancellationToken? cancellationToken,
+  }) async {
+    return const CloudCachedMedia(
+      localPath: '/tmp/cloud-cache.mp4',
+      displayName: 'cloud-cache.mp4',
+      cacheHit: true,
+    );
+  }
+
+  @override
+  Future<void> clearExpiredCache() async {
+    clearCalls += 1;
+    if (shouldThrow) {
+      throw const FileSystemException('simulated cache prune failure');
+    }
+  }
 }
 
 class _FakeCloudPlaybackCache implements CloudPlaybackCache {

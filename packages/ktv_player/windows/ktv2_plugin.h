@@ -51,21 +51,31 @@ class Ktv2Plugin : public flutter::Plugin {
       const char* key) const;
 
   bool EnsureLibVlcLoaded();
-  void DisposePlayerLocked();
+  void DisposePlayerLocked(std::unique_lock<std::mutex>& lock);
+  static void ReleaseLibVlc(std::unique_ptr<LibVlcFunctions> vlc) noexcept;
   bool OpenMediaLocked(const std::string& path,
                        const std::string& mode,
-                       int pitch_shift_semitones);
+                       int pitch_shift_semitones,
+                       std::unique_lock<std::mutex>& lock);
   bool PlayLocked();
   bool PauseLocked();
   bool SeekToProgressLocked(double progress);
   bool SetAudioOutputModeLocked(const std::string& mode);
-  bool SetPitchShiftLocked(int semitones);
+  bool SetPitchShiftLocked(int semitones, std::unique_lock<std::mutex>& lock);
   bool AttachVideoViewLocked(int left, int top, int width, int height);
   bool DetachVideoViewLocked();
-  bool ClearMediaLocked();
+  bool ClearMediaLocked(std::unique_lock<std::mutex>& lock);
   bool EnsureVideoWindowLocked();
   void UpdateVideoWindowBoundsLocked();
   void DestroyVideoWindowLocked();
+
+  bool CreateMessageWindow();
+  void DestroyMessageWindow();
+  void HandleSendSnapshotMessage();
+  static LRESULT CALLBACK MessageWindowProc(HWND hwnd,
+                                            UINT message,
+                                            WPARAM wparam,
+                                            LPARAM lparam);
 
   void StartPollingLocked();
   void StopPolling();
@@ -84,6 +94,7 @@ class Ktv2Plugin : public flutter::Plugin {
   flutter::PluginRegistrarWindows* registrar_;
   HWND window_handle_ = nullptr;
   HWND video_window_handle_ = nullptr;
+  HWND message_window_ = nullptr;
   RECT video_window_bounds_{};
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       method_channel_;
@@ -102,8 +113,10 @@ class Ktv2Plugin : public flutter::Plugin {
   int audio_track_count_ = 0;
   int video_track_count_ = 0;
   bool is_playback_completed_ = false;
+  bool is_user_paused_ = false;
 
   std::atomic<bool> stop_polling_{false};
+  std::atomic<bool> snapshot_post_pending_{false};
   std::thread polling_thread_;
 };
 

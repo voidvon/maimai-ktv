@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Root app pub get
+        run: flutter pub get
+
+      - name: Root app format check
+        run: dart format --output=none --set-exit-if-changed lib test
+
+      - name: Root app analyze
+        run: flutter analyze
+
+      - name: Root app test
+        run: flutter test
+
+      - name: Player package pub get
+        working-directory: packages/ktv_player
+        run: flutter pub get
+
+      - name: Player package format check
+        working-directory: packages/ktv_player
+        run: dart format --output=none --set-exit-if-changed lib test
+
+      - name: Player package analyze
+        working-directory: packages/ktv_player
+        run: flutter analyze
+
+      - name: Player package test
+        working-directory: packages/ktv_player
+        run: flutter test

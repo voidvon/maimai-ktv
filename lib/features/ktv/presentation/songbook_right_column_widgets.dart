@@ -191,6 +191,8 @@ class SongTile extends StatelessWidget {
     required this.subtitle,
     this.highlighted = false,
     this.downloadProgress,
+    this.downloadProgressListenable,
+    this.downloadProgressBuilder,
     this.progressKey,
     this.trailing,
     this.onTap,
@@ -200,6 +202,8 @@ class SongTile extends StatelessWidget {
   final String subtitle;
   final bool highlighted;
   final double? downloadProgress;
+  final Listenable? downloadProgressListenable;
+  final double? Function()? downloadProgressBuilder;
   final Key? progressKey;
   final Widget? trailing;
   final VoidCallback? onTap;
@@ -258,7 +262,7 @@ class SongTile extends StatelessWidget {
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: <Widget>[
                               Text(
-                                title,
+                                context.localizedSongTitle(title),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -270,7 +274,7 @@ class SongTile extends StatelessWidget {
                               ),
                               SizedBox(height: textGap),
                               Text(
-                                subtitle,
+                                _localizeSongSubtitle(context, subtitle),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -303,21 +307,30 @@ class SongTile extends StatelessWidget {
                       ],
                     ),
                   ),
-                  if (normalizedDownloadProgress != null) ...<Widget>[
-                    SizedBox(height: progressGap),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(progressHeight),
-                      child: LinearProgressIndicator(
-                        key: progressKey,
-                        value: normalizedDownloadProgress,
-                        minHeight: progressHeight,
-                        backgroundColor: const Color(0x14FFFFFF),
-                        valueColor: const AlwaysStoppedAnimation<Color>(
-                          Color(0xFFFFD85E),
-                        ),
-                      ),
+                  if (downloadProgressListenable != null &&
+                      downloadProgressBuilder != null)
+                    ListenableBuilder(
+                      listenable: downloadProgressListenable!,
+                      builder: (BuildContext context, _) {
+                        final double? liveProgress = downloadProgressBuilder!()
+                            ?.clamp(0, 1)
+                            .toDouble();
+                        if (liveProgress == null) {
+                          return const SizedBox.shrink();
+                        }
+                        return _buildProgressBar(
+                          progress: liveProgress,
+                          progressGap: progressGap,
+                          progressHeight: progressHeight,
+                        );
+                      },
+                    )
+                  else if (normalizedDownloadProgress != null)
+                    _buildProgressBar(
+                      progress: normalizedDownloadProgress,
+                      progressGap: progressGap,
+                      progressHeight: progressHeight,
                     ),
-                  ],
                 ],
               ),
             );
@@ -325,6 +338,46 @@ class SongTile extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Widget _buildProgressBar({
+    required double progress,
+    required double progressGap,
+    required double progressHeight,
+  }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        SizedBox(height: progressGap),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(progressHeight),
+          child: LinearProgressIndicator(
+            key: progressKey,
+            value: progress,
+            minHeight: progressHeight,
+            backgroundColor: const Color(0x14FFFFFF),
+            valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFFFFD85E)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  String _localizeSongSubtitle(BuildContext context, String rawSubtitle) {
+    if (rawSubtitle.trim().isEmpty) {
+      return rawSubtitle;
+    }
+    final int separatorIndex = rawSubtitle.indexOf(' · ');
+    if (separatorIndex == -1) {
+      return context.localizedArtistName(rawSubtitle);
+    }
+    final String artistPart = rawSubtitle.substring(0, separatorIndex);
+    final String rest = rawSubtitle.substring(separatorIndex);
+    final String localizedArtist = context.localizedArtistName(artistPart);
+    if (localizedArtist == artistPart) {
+      return rawSubtitle;
+    }
+    return '$localizedArtist$rest';
   }
 }
 
@@ -377,6 +430,10 @@ class ArtistTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final String badgeLabel = artist.songCount.toString();
+    final String displayName = context.localizedArtistName(artist.name);
+    final String avatarLabel = displayName == artist.name
+        ? artist.avatarLabel
+        : String.fromCharCodes(displayName.runes.take(3));
     return Material(
       type: MaterialType.transparency,
       child: InkWell(
@@ -444,7 +501,7 @@ class ArtistTile extends StatelessWidget {
                   ),
                   alignment: Alignment.center,
                   child: Text(
-                    artist.avatarLabel,
+                    avatarLabel,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -499,7 +556,7 @@ class ArtistTile extends StatelessWidget {
                   avatar,
                   SizedBox(height: nameGap),
                   Text(
-                    artist.name,
+                    displayName,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,

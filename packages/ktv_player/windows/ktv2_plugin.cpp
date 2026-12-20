@@ -19,7 +19,12 @@ constexpr int kAudioChannelLeft = 3;
 constexpr int kAudioChannelRight = 4;
 constexpr int kMinPitchShiftSemitones = -6;
 constexpr int kMaxPitchShiftSemitones = 6;
+constexpr int kLibVlcStateStopped = 5;
+constexpr int kLibVlcStateEnded = 6;
+constexpr int64_t kNearEndFallbackWindowMs = 1500;
+constexpr UINT kMsgSendSnapshot = WM_APP + 1;
 constexpr wchar_t kVideoHostWindowClassName[] = L"Ktv2VlcVideoHostWindow";
+constexpr wchar_t kMessageWindowClassName[] = L"Ktv2PluginMessageWindow";
 
 LRESULT CALLBACK VideoHostWindowProc(HWND hwnd,
                                      UINT message,
@@ -62,6 +67,7 @@ struct Ktv2Plugin::LibVlcFunctions {
   void (*libvlc_media_player_pause)(libvlc_media_player_t*) = nullptr;
   void (*libvlc_media_player_stop)(libvlc_media_player_t*) = nullptr;
   int (*libvlc_media_player_is_playing)(libvlc_media_player_t*) = nullptr;
+  int (*libvlc_media_player_get_state)(libvlc_media_player_t*) = nullptr;
   int64_t (*libvlc_media_player_get_length)(libvlc_media_player_t*) = nullptr;
   int64_t (*libvlc_media_player_get_time)(libvlc_media_player_t*) = nullptr;
   void (*libvlc_media_player_set_time)(libvlc_media_player_t*, int64_t) =
@@ -89,6 +95,9 @@ Ktv2Plugin::Ktv2Plugin(flutter::PluginRegistrarWindows* registrar)
     : registrar_(registrar) {
   if (auto* view = registrar_->GetView()) {
     window_handle_ = view->GetNativeWindow();
+  }
+  if (!CreateMessageWindow()) {
+    LogLineLocked("CreateWindowExW(message_window) failed");
   }
 
   method_channel_ =
@@ -124,15 +133,24 @@ Ktv2Plugin::Ktv2Plugin(flutter::PluginRegistrarWindows* registrar)
 
 Ktv2Plugin::~Ktv2Plugin() {
   StopPolling();
-  std::lock_guard<std::mutex> lock(mutex_);
-  DisposePlayerLocked();
-  DestroyVideoWindowLocked();
+  std::unique_ptr<LibVlcFunctions> vlc_to_release;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    event_sink_.reset();
+    vlc_to_release = std::move(vlc_);
+  }
+  ReleaseLibVlc(std::move(vlc_to_release));
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    DestroyVideoWindowLocked();
+  }
+  DestroyMessageWindow();
 }
 
 void Ktv2Plugin::HandleMethodCall(
     const flutter::MethodCall<flutter::EncodableValue>& method_call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::mutex> lock(mutex_);
   const auto* arguments =
       std::get_if<flutter::EncodableMap>(method_call.arguments());
   const std::string& method = method_call.method_name();
@@ -152,7 +170,7 @@ void Ktv2Plugin::HandleMethodCall(
       result->Error("invalid_args", "open requires path");
       return;
     }
-    ok = OpenMediaLocked(*path, mode, pitch_shift);
+    ok = OpenMediaLocked(*path, mode, pitch_shift, lock);
   } else if (method == "play") {
     ok = PlayLocked();
   } else if (method == "pause") {
@@ -185,7 +203,7 @@ void Ktv2Plugin::HandleMethodCall(
       result->Error("invalid_args", "setPitchShift requires semitones");
       return;
     }
-    ok = SetPitchShiftLocked(static_cast<int>(*semitones));
+    ok = SetPitchShiftLocked(static_cast<int>(*semitones), lock);
   } else if (method == "attachVideoView") {
     if (arguments == nullptr) {
       result->Error("invalid_args", "attachVideoView requires arguments");
@@ -207,9 +225,9 @@ void Ktv2Plugin::HandleMethodCall(
   } else if (method == "detachVideoView") {
     ok = DetachVideoViewLocked();
   } else if (method == "clearMedia") {
-    ok = ClearMediaLocked();
+    ok = ClearMediaLocked(lock);
   } else if (method == "dispose") {
-    DisposePlayerLocked();
+    DisposePlayerLocked(lock);
     ok = true;
   } else {
     result->NotImplemented();
@@ -309,6 +327,8 @@ bool Ktv2Plugin::EnsureLibVlcLoaded() {
       !load_symbol(vlc->libvlc_media_player_stop, "libvlc_media_player_stop") ||
       !load_symbol(vlc->libvlc_media_player_is_playing,
                    "libvlc_media_player_is_playing") ||
+      !load_symbol(vlc->libvlc_media_player_get_state,
+                   "libvlc_media_player_get_state") ||
       !load_symbol(vlc->libvlc_media_player_get_length,
                    "libvlc_media_player_get_length") ||
       !load_symbol(vlc->libvlc_media_player_get_time,
@@ -357,7 +377,8 @@ bool Ktv2Plugin::EnsureLibVlcLoaded() {
 
 bool Ktv2Plugin::OpenMediaLocked(const std::string& path,
                                  const std::string& mode,
-                                 int pitch_shift_semitones) {
+                                 int pitch_shift_semitones,
+                                 std::unique_lock<std::mutex>& lock) {
   requested_audio_output_mode_ =
       mode == "accompaniment" ? "accompaniment" : "original";
   pitch_shift_semitones_ = std::clamp(
@@ -365,8 +386,9 @@ bool Ktv2Plugin::OpenMediaLocked(const std::string& path,
       kMaxPitchShiftSemitones);
   playback_error_.clear();
   is_playback_completed_ = false;
+  is_user_paused_ = false;
 
-  DisposePlayerLocked();
+  DisposePlayerLocked(lock);
   if (!EnsureLibVlcLoaded()) {
     return false;
   }
@@ -416,6 +438,8 @@ bool Ktv2Plugin::PlayLocked() {
   if (vlc_ == nullptr || vlc_->player == nullptr) {
     return false;
   }
+  is_playback_completed_ = false;
+  is_user_paused_ = false;
   const bool ok = vlc_->libvlc_media_player_play(vlc_->player) == 0;
   if (!ok) {
     CaptureLibVlcErrorLocked("libVLC 无法恢复播放。");
@@ -428,6 +452,7 @@ bool Ktv2Plugin::PauseLocked() {
   if (vlc_ == nullptr || vlc_->player == nullptr) {
     return false;
   }
+  is_user_paused_ = true;
   vlc_->libvlc_media_player_pause(vlc_->player);
   return true;
 }
@@ -460,7 +485,8 @@ bool Ktv2Plugin::SetAudioOutputModeLocked(const std::string& mode) {
   return ApplyAudioOutputModeLocked();
 }
 
-bool Ktv2Plugin::SetPitchShiftLocked(int semitones) {
+bool Ktv2Plugin::SetPitchShiftLocked(int semitones,
+                                     std::unique_lock<std::mutex>& lock) {
   const int normalized = std::clamp(
       semitones, kMinPitchShiftSemitones, kMaxPitchShiftSemitones);
   if (pitch_shift_semitones_ == normalized) {
@@ -478,21 +504,22 @@ bool Ktv2Plugin::SetPitchShiftLocked(int semitones) {
       vlc_->libvlc_media_player_get_time(vlc_->player);
   const bool should_resume =
       vlc_->libvlc_media_player_is_playing(vlc_->player) != 0;
-  if (!OpenMediaLocked(path, mode, normalized)) {
+  if (!OpenMediaLocked(path, mode, normalized, lock)) {
     return false;
   }
   if (position_ms > 0) {
     vlc_->libvlc_media_player_set_time(vlc_->player, position_ms);
   }
   if (!should_resume) {
+    is_user_paused_ = true;
     vlc_->libvlc_media_player_pause(vlc_->player);
   }
   return true;
 }
 
-bool Ktv2Plugin::ClearMediaLocked() {
+bool Ktv2Plugin::ClearMediaLocked(std::unique_lock<std::mutex>& lock) {
   playback_error_.clear();
-  DisposePlayerLocked();
+  DisposePlayerLocked(lock);
   DetachVideoViewLocked();
   current_media_path_.clear();
   selected_audio_track_title_.clear();
@@ -500,27 +527,43 @@ bool Ktv2Plugin::ClearMediaLocked() {
   audio_track_count_ = 0;
   video_track_count_ = 0;
   is_playback_completed_ = false;
+  is_user_paused_ = false;
   return true;
 }
 
-void Ktv2Plugin::DisposePlayerLocked() {
-  if (vlc_ == nullptr) {
+void Ktv2Plugin::DisposePlayerLocked(std::unique_lock<std::mutex>& lock) {
+  std::unique_ptr<LibVlcFunctions> vlc = std::move(vlc_);
+  if (!vlc) {
     return;
   }
-  if (vlc_->player != nullptr) {
-    vlc_->libvlc_media_player_stop(vlc_->player);
-    vlc_->libvlc_media_player_release(vlc_->player);
-    vlc_->player = nullptr;
+  lock.unlock();
+  ReleaseLibVlc(std::move(vlc));
+  lock.lock();
+}
+
+void Ktv2Plugin::ReleaseLibVlc(std::unique_ptr<LibVlcFunctions> vlc) noexcept {
+  if (!vlc) {
+    return;
   }
-  if (vlc_->instance != nullptr) {
-    vlc_->libvlc_release(vlc_->instance);
-    vlc_->instance = nullptr;
+  if (vlc->player != nullptr) {
+    if (vlc->libvlc_media_player_stop != nullptr) {
+      vlc->libvlc_media_player_stop(vlc->player);
+    }
+    if (vlc->libvlc_media_player_release != nullptr) {
+      vlc->libvlc_media_player_release(vlc->player);
+    }
+    vlc->player = nullptr;
   }
-  if (vlc_->module != nullptr) {
-    FreeLibrary(vlc_->module);
-    vlc_->module = nullptr;
+  if (vlc->instance != nullptr) {
+    if (vlc->libvlc_release != nullptr) {
+      vlc->libvlc_release(vlc->instance);
+    }
+    vlc->instance = nullptr;
   }
-  vlc_.reset();
+  if (vlc->module != nullptr) {
+    FreeLibrary(vlc->module);
+    vlc->module = nullptr;
+  }
 }
 
 bool Ktv2Plugin::AttachVideoViewLocked(int left,
@@ -605,6 +648,67 @@ void Ktv2Plugin::DestroyVideoWindowLocked() {
   video_window_handle_ = nullptr;
 }
 
+bool Ktv2Plugin::CreateMessageWindow() {
+  if (message_window_ != nullptr) {
+    return true;
+  }
+  HINSTANCE instance = GetModuleHandleW(nullptr);
+  WNDCLASSEXW window_class{};
+  window_class.cbSize = sizeof(window_class);
+  window_class.lpfnWndProc = MessageWindowProc;
+  window_class.hInstance = instance;
+  window_class.lpszClassName = kMessageWindowClassName;
+  if (RegisterClassExW(&window_class) == 0 &&
+      GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+    return false;
+  }
+  message_window_ = CreateWindowExW(
+      0, kMessageWindowClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
+      nullptr, instance, this);
+  return message_window_ != nullptr;
+}
+
+void Ktv2Plugin::DestroyMessageWindow() {
+  if (message_window_ == nullptr) {
+    return;
+  }
+  SetWindowLongPtrW(message_window_, GWLP_USERDATA, 0);
+  DestroyWindow(message_window_);
+  message_window_ = nullptr;
+  snapshot_post_pending_.store(false, std::memory_order_release);
+}
+
+void Ktv2Plugin::HandleSendSnapshotMessage() {
+  snapshot_post_pending_.store(false, std::memory_order_release);
+  std::lock_guard<std::mutex> lock(mutex_);
+  SendSnapshotLocked();
+}
+
+LRESULT CALLBACK Ktv2Plugin::MessageWindowProc(HWND hwnd,
+                                               UINT message,
+                                               WPARAM wparam,
+                                               LPARAM lparam) {
+  if (message == WM_NCCREATE) {
+    auto* create_struct = reinterpret_cast<CREATESTRUCTW*>(lparam);
+    auto* plugin = static_cast<Ktv2Plugin*>(create_struct->lpCreateParams);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+                      reinterpret_cast<LONG_PTR>(plugin));
+    return DefWindowProcW(hwnd, message, wparam, lparam);
+  }
+  if (message == kMsgSendSnapshot) {
+    auto* plugin = reinterpret_cast<Ktv2Plugin*>(
+        GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (plugin != nullptr) {
+      plugin->HandleSendSnapshotMessage();
+    }
+    return 0;
+  }
+  if (message == WM_NCDESTROY) {
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+  }
+  return DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
 void Ktv2Plugin::StartPollingLocked() {
   if (polling_thread_.joinable()) {
     return;
@@ -622,16 +726,39 @@ void Ktv2Plugin::StopPolling() {
 
 void Ktv2Plugin::PollLoop() {
   while (!stop_polling_) {
+    bool should_post = false;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (vlc_ != nullptr && vlc_->player != nullptr) {
         RefreshTrackMetadataLocked();
-        const int64_t length = vlc_->libvlc_media_player_get_length(vlc_->player);
+        const int state = vlc_->libvlc_media_player_get_state(vlc_->player);
+        const int is_playing =
+            vlc_->libvlc_media_player_is_playing(vlc_->player);
+        const int64_t length =
+            vlc_->libvlc_media_player_get_length(vlc_->player);
         const int64_t time = vlc_->libvlc_media_player_get_time(vlc_->player);
-        if (length > 0 && time >= length - 1500) {
-          is_playback_completed_ = true;
+        if (is_playing != 0) {
+          is_playback_completed_ = false;
+        } else if (!current_media_path_.empty()) {
+          if (state == kLibVlcStateEnded) {
+            is_playback_completed_ = true;
+          } else if (!is_user_paused_ && state == kLibVlcStateStopped &&
+                     length > 0 &&
+                     time >= std::max<int64_t>(
+                                 length - kNearEndFallbackWindowMs, 0)) {
+            is_playback_completed_ = true;
+          }
         }
-        SendSnapshotLocked();
+        should_post = (event_sink_ != nullptr && message_window_ != nullptr);
+      }
+    }
+    if (should_post) {
+      bool expected = false;
+      if (snapshot_post_pending_.compare_exchange_strong(
+              expected, true, std::memory_order_acq_rel)) {
+        if (!PostMessageW(message_window_, kMsgSendSnapshot, 0, 0)) {
+          snapshot_post_pending_.store(false, std::memory_order_release);
+        }
       }
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(300));

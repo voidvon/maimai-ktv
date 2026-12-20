@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maimai_ktv/features/media_library/data/cloud/cloud_playback_cache.dart';
 import 'package:maimai_ktv/features/media_library/data/smb/smb_client.dart';
 import 'package:maimai_ktv/features/media_library/data/smb/smb_connection.dart';
 import 'package:maimai_ktv/features/media_library/data/smb/smb_credential_store.dart';
@@ -71,6 +72,32 @@ void main() {
     expect(connection.lastListedPath, '/KTV');
     expect(connection.closed, isTrue);
   });
+
+  test(
+    'downloadFile rethrows CloudDownloadPausedException without wrapping',
+    () async {
+      final _FakeSmbConnection connection = _FakeSmbConnection(
+        files: <String, List<int>>{'/KTV/song.mp4': 'abcdef'.codeUnits},
+      );
+      final Directory tempDirectory = await Directory.systemTemp.createTemp(
+        'smb-pause-test-',
+      );
+      addTearDown(() => tempDirectory.delete(recursive: true));
+      final File partial = File('${tempDirectory.path}/song.part');
+      final CloudDownloadCancellationToken token =
+          CloudDownloadCancellationToken()..pause();
+
+      await expectLater(
+        _buildClient(connection).downloadFile(
+          remotePath: '/KTV/song.mp4',
+          targetFile: partial,
+          cancellationToken: token,
+        ),
+        throwsA(isA<CloudDownloadPausedException>()),
+      );
+      expect(connection.closed, isTrue);
+    },
+  );
 }
 
 SmbClient _buildClient(_FakeSmbConnection connection) {

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../../../core/models/song.dart';
@@ -47,8 +48,9 @@ class SongProfileRepository {
       });
       _invalidateSongIdSnapshot();
       return nextIsFavorite;
-    } catch (_) {
-      return false;
+    } catch (error, stackTrace) {
+      _logError('toggleFavorite', error, stackTrace);
+      rethrow;
     }
   }
 
@@ -70,8 +72,8 @@ class SongProfileRepository {
         );
       });
       _invalidateSongIdSnapshot();
-    } catch (_) {
-      return;
+    } catch (error, stackTrace) {
+      _logError('recordSongRequested', error, stackTrace);
     }
   }
 
@@ -95,8 +97,8 @@ class SongProfileRepository {
         );
       });
       _invalidateSongIdSnapshot();
-    } catch (_) {
-      return;
+    } catch (error, stackTrace) {
+      _logError('recordSongStarted', error, stackTrace);
     }
   }
 
@@ -128,7 +130,8 @@ class SongProfileRepository {
           )
           .where((String songId) => songId.isNotEmpty)
           .toSet();
-    } catch (_) {
+    } catch (error, stackTrace) {
+      _logError('loadFavoriteSongIds', error, stackTrace);
       return <String>{};
     }
   }
@@ -146,6 +149,7 @@ class SongProfileRepository {
       searchQuery: searchQuery,
     );
     return _guardListResult(
+      'queryFavoriteSongIds',
       () => _querySongIds(
         pageIndex: pageIndex,
         pageSize: pageSize,
@@ -165,6 +169,7 @@ class SongProfileRepository {
       searchQuery: searchQuery,
     );
     return _guardCountResult(
+      'countFavoriteSongs',
       () async => (await _loadSongIdSnapshot(snapshotKey)).length,
     );
   }
@@ -182,6 +187,7 @@ class SongProfileRepository {
       searchQuery: searchQuery,
     );
     return _guardListResult(
+      'queryFrequentSongIds',
       () => _querySongIds(
         pageIndex: pageIndex,
         pageSize: pageSize,
@@ -201,6 +207,7 @@ class SongProfileRepository {
       searchQuery: searchQuery,
     );
     return _guardCountResult(
+      'countFrequentSongs',
       () async => (await _loadSongIdSnapshot(snapshotKey)).length,
     );
   }
@@ -374,21 +381,31 @@ class SongProfileRepository {
   bool _readBool(Object? rawValue) => _readInt(rawValue) != 0;
 
   Future<List<String>> _guardListResult(
+    String operation,
     Future<List<String>> Function() action,
   ) async {
     try {
       return await action();
-    } catch (_) {
+    } catch (error, stackTrace) {
+      _logError(operation, error, stackTrace);
       return const <String>[];
     }
   }
 
-  Future<int> _guardCountResult(Future<int> Function() action) async {
+  Future<int> _guardCountResult(
+    String operation,
+    Future<int> Function() action,
+  ) async {
     try {
       return await action();
-    } catch (_) {
+    } catch (error, stackTrace) {
+      _logError(operation, error, stackTrace);
       return 0;
     }
+  }
+
+  void _logError(String operation, Object error, StackTrace stackTrace) {
+    debugPrint('SongProfileRepository.$operation failed: $error\n$stackTrace');
   }
 
   List<String> _extractArtistNames(String artistDisplayName) {

@@ -8,6 +8,7 @@ import 'package:maimai_ktv/features/ktv/application/download_manager_models.dart
 import 'package:maimai_ktv/features/ktv/application/ktv_controller.dart';
 import 'package:maimai_ktv/features/ktv/application/playable_song_resolver.dart';
 import 'package:maimai_ktv/features/ktv/application/playback_session_store.dart';
+import 'package:maimai_ktv/features/media_library/data/cloud/cloud_playback_cache.dart';
 import 'package:maimai_ktv/features/media_library/data/cloud/cloud_song_download_service.dart';
 import 'package:maimai_ktv/features/song_profile/data/song_profile_repository.dart';
 
@@ -706,6 +707,220 @@ void main() {
         );
       },
     );
+
+    test(
+      'limits concurrent downloads to maxConcurrentDownloads in FIFO order',
+      () async {
+        final _ControllableDownloadService downloader =
+            _ControllableDownloadService(sourceId: 'webdav');
+        final KtvController controller = KtvController(
+          mediaLibraryRepository: createTestMediaLibraryRepository(),
+          aggregatedLibraryRepository: FakeAggregatedLibraryRepository(),
+          songProfileRepository: _FakeSongProfileRepository(),
+          playerController: FakePlayerController(),
+          songDownloadServices: <String, CloudSongDownloadService>{
+            'webdav': downloader,
+          },
+          downloadTaskStore: MemoryDownloadTaskStore(),
+          playbackSessionStore: MemoryPlaybackSessionStore(),
+          maxConcurrentDownloads: 2,
+        );
+        addTearDown(controller.dispose);
+
+        final Song song1 = buildRemoteSong(
+          title: '歌曲1',
+          artist: '歌手',
+          sourceId: 'webdav',
+          sourceSongId: '/song-1.mp4',
+        );
+        final Song song2 = buildRemoteSong(
+          title: '歌曲2',
+          artist: '歌手',
+          sourceId: 'webdav',
+          sourceSongId: '/song-2.mp4',
+        );
+        final Song song3 = buildRemoteSong(
+          title: '歌曲3',
+          artist: '歌手',
+          sourceId: 'webdav',
+          sourceSongId: '/song-3.mp4',
+        );
+
+        final Future<CloudSongDownloadResult> download1 = controller
+            .downloadSongToLocal(song1);
+        final Future<CloudSongDownloadResult> download2 = controller
+            .downloadSongToLocal(song2);
+        final Future<CloudSongDownloadResult> download3 = controller
+            .downloadSongToLocal(song3);
+        await pumpEventQueue();
+
+        expect(downloader.startedSongIds, <String>[
+          '/song-1.mp4',
+          '/song-2.mp4',
+        ]);
+        expect(controller.findDownloadTaskForSong(song3)?.phaseLabel, '排队等待下载');
+
+        downloader.complete('/song-1.mp4');
+        await download1;
+        await pumpEventQueue();
+
+        expect(downloader.startedSongIds, <String>[
+          '/song-1.mp4',
+          '/song-2.mp4',
+          '/song-3.mp4',
+        ]);
+        expect(
+          controller.findDownloadTaskForSong(song3)?.phaseLabel,
+          isNot('排队等待下载'),
+        );
+
+        downloader.complete('/song-2.mp4');
+        downloader.complete('/song-3.mp4');
+        await Future.wait<CloudSongDownloadResult>(
+          <Future<CloudSongDownloadResult>>[download2, download3],
+        );
+        expect(controller.downloadingSongs, isEmpty);
+        expect(controller.downloadedSongs, hasLength(3));
+      },
+    );
+
+    test(
+      'cancelling and pausing waiting downloads removes or pauses them cleanly',
+      () async {
+        final _ControllableDownloadService downloader =
+            _ControllableDownloadService(sourceId: 'webdav');
+        final KtvController controller = KtvController(
+          mediaLibraryRepository: createTestMediaLibraryRepository(),
+          aggregatedLibraryRepository: FakeAggregatedLibraryRepository(),
+          songProfileRepository: _FakeSongProfileRepository(),
+          playerController: FakePlayerController(),
+          songDownloadServices: <String, CloudSongDownloadService>{
+            'webdav': downloader,
+          },
+          downloadTaskStore: MemoryDownloadTaskStore(),
+          playbackSessionStore: MemoryPlaybackSessionStore(),
+          maxConcurrentDownloads: 1,
+        );
+        addTearDown(controller.dispose);
+
+        final Song song1 = buildRemoteSong(
+          title: '歌曲1',
+          artist: '歌手',
+          sourceId: 'webdav',
+          sourceSongId: '/song-1.mp4',
+        );
+        final Song song2 = buildRemoteSong(
+          title: '歌曲2',
+          artist: '歌手',
+          sourceId: 'webdav',
+          sourceSongId: '/song-2.mp4',
+        );
+        final Song song3 = buildRemoteSong(
+          title: '歌曲3',
+          artist: '歌手',
+          sourceId: 'webdav',
+          sourceSongId: '/song-3.mp4',
+        );
+
+        final Future<CloudSongDownloadResult> download1 = controller
+            .downloadSongToLocal(song1);
+        final Future<CloudSongDownloadResult> download2 = controller
+            .downloadSongToLocal(song2);
+        final Future<CloudSongDownloadResult> download3 = controller
+            .downloadSongToLocal(song3);
+        await pumpEventQueue();
+
+        final Future<Object?> download2Error = download2.then<Object?>(
+          (_) => null,
+          onError: (Object error) => error,
+        );
+        final Future<Object?> download3Error = download3.then<Object?>(
+          (_) => null,
+          onError: (Object error) => error,
+        );
+
+        controller.cancelDownload(
+          sourceId: song2.sourceId,
+          sourceSongId: song2.sourceSongId,
+        );
+        controller.pauseDownload(
+          sourceId: song3.sourceId,
+          sourceSongId: song3.sourceSongId,
+        );
+
+        expect(await download2Error, isA<CloudDownloadCancelledException>());
+        expect(await download3Error, isA<CloudDownloadPausedException>());
+        expect(controller.findDownloadTaskForSong(song2), isNull);
+        expect(
+          controller.findDownloadTaskForSong(song3)?.status,
+          DownloadTaskStatus.paused,
+        );
+        expect(downloader.startedSongIds, <String>['/song-1.mp4']);
+        expect(downloader.deletedPartialSongIds, <String>['/song-2.mp4']);
+
+        downloader.complete('/song-1.mp4');
+        await download1;
+        await pumpEventQueue();
+        expect(downloader.startedSongIds, <String>['/song-1.mp4']);
+      },
+    );
+
+    test(
+      'downloadProgressListenable notifies on progress ticks without notifying KtvController listeners',
+      () async {
+        final _ControllableDownloadService downloader =
+            _ControllableDownloadService(sourceId: 'webdav');
+        final KtvController controller = KtvController(
+          mediaLibraryRepository: createTestMediaLibraryRepository(),
+          aggregatedLibraryRepository: FakeAggregatedLibraryRepository(),
+          songProfileRepository: _FakeSongProfileRepository(),
+          playerController: FakePlayerController(),
+          songDownloadServices: <String, CloudSongDownloadService>{
+            'webdav': downloader,
+          },
+          downloadTaskStore: MemoryDownloadTaskStore(),
+          playbackSessionStore: MemoryPlaybackSessionStore(),
+        );
+        addTearDown(controller.dispose);
+
+        final Song song = buildRemoteSong(
+          title: '进度歌曲',
+          artist: '歌手',
+          sourceId: 'webdav',
+          sourceSongId: '/progress.mp4',
+        );
+
+        int mainNotifications = 0;
+        int progressNotifications = 0;
+        controller.addListener(() => mainNotifications += 1);
+        controller.downloadProgressListenable.addListener(
+          () => progressNotifications += 1,
+        );
+
+        final Future<CloudSongDownloadResult> download = controller
+            .downloadSongToLocal(song);
+        await pumpEventQueue();
+
+        final int mainAfterStart = mainNotifications;
+        final int progressAfterStart = progressNotifications;
+        expect(mainAfterStart, greaterThan(0));
+        expect(progressAfterStart, greaterThan(0));
+
+        downloader.emitProgress(
+          '/progress.mp4',
+          const CloudDownloadProgress(phaseLabel: '下载中', value: 0.45),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 220));
+
+        expect(mainNotifications, mainAfterStart);
+        expect(progressNotifications, progressAfterStart + 1);
+        expect(controller.downloadProgressForSong(song), closeTo(0.45, 0.001));
+
+        downloader.complete('/progress.mp4');
+        await download;
+        expect(mainNotifications, greaterThan(mainAfterStart));
+      },
+    );
   });
 }
 
@@ -807,5 +1022,56 @@ class _ConcurrentRefreshRepository extends FakeAggregatedLibraryRepository {
     final completer = Completer<void>();
     pending[localDirectory!] = completer;
     return completer.future;
+  }
+}
+
+class _ControllableDownloadService extends FakeCloudSongDownloadService {
+  _ControllableDownloadService({required super.sourceId});
+
+  final List<String> startedSongIds = <String>[];
+  final List<String> deletedPartialSongIds = <String>[];
+  final Map<String, Completer<CloudSongDownloadResult>> _completers =
+      <String, Completer<CloudSongDownloadResult>>{};
+  final Map<String, void Function(CloudDownloadProgress)> _progressCallbacks =
+      <String, void Function(CloudDownloadProgress)>{};
+
+  @override
+  Future<CloudSongDownloadResult> downloadSong({
+    required Song song,
+    String? preferredDirectory,
+    void Function(CloudDownloadProgress progress)? onProgress,
+    CloudDownloadCancellationToken? cancellationToken,
+  }) {
+    startedSongIds.add(song.sourceSongId);
+    final Completer<CloudSongDownloadResult> completer =
+        Completer<CloudSongDownloadResult>();
+    _completers[song.sourceSongId] = completer;
+    if (onProgress != null) {
+      _progressCallbacks[song.sourceSongId] = onProgress;
+    }
+    return completer.future;
+  }
+
+  void emitProgress(String sourceSongId, CloudDownloadProgress progress) {
+    _progressCallbacks[sourceSongId]?.call(progress);
+  }
+
+  void complete(String sourceSongId) {
+    _completers
+        .remove(sourceSongId)
+        ?.complete(
+          CloudSongDownloadResult(
+            savedPath: '/tmp$sourceSongId',
+            usedPreferredDirectory: false,
+          ),
+        );
+  }
+
+  @override
+  Future<void> deletePartialDownload({
+    required Song song,
+    String? preferredDirectory,
+  }) async {
+    deletedPartialSongIds.add(song.sourceSongId);
   }
 }

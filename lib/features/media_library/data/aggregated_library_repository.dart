@@ -106,16 +106,43 @@ class DefaultAggregatedLibraryRepository
 
   @override
   Future<void> refreshSources({String? localDirectory}) async {
-    final Map<String, Object> failures = <String, Object>{};
+    final Map<String, Object> failuresBySourceId = <String, Object>{};
+    final List<AggregatedSongSource> availableSources =
+        <AggregatedSongSource>[];
     for (final AggregatedSongSource source in _sources) {
       try {
-        if (!source.isAvailable(localDirectory: localDirectory)) continue;
-        await source.refresh(localDirectory: localDirectory);
+        if (source.isAvailable(localDirectory: localDirectory)) {
+          availableSources.add(source);
+        }
       } catch (error) {
-        failures[source.sourceId] = error;
+        failuresBySourceId[source.sourceId] = error;
       }
     }
-    if (failures.isNotEmpty) throw SourceRefreshException(failures);
+
+    final List<MapEntry<String, Object>?> refreshFailures = await Future.wait(
+      availableSources.map((AggregatedSongSource source) async {
+        try {
+          await source.refresh(localDirectory: localDirectory);
+          return null;
+        } catch (error) {
+          return MapEntry<String, Object>(source.sourceId, error);
+        }
+      }),
+    );
+    for (final MapEntry<String, Object>? failure in refreshFailures) {
+      if (failure != null) {
+        failuresBySourceId[failure.key] = failure.value;
+      }
+    }
+
+    if (failuresBySourceId.isNotEmpty) {
+      final Map<String, Object> orderedFailures = <String, Object>{
+        for (final AggregatedSongSource source in _sources)
+          if (failuresBySourceId.containsKey(source.sourceId))
+            source.sourceId: failuresBySourceId[source.sourceId]!,
+      };
+      throw SourceRefreshException(orderedFailures);
+    }
   }
 
   @override

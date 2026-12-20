@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:ktv2/ktv2.dart';
 
 import '../features/ktv/application/ktv_controller.dart';
@@ -9,7 +11,7 @@ import '../features/media_library/data/baidu_pan/baidu_pan_oauth_repository.dart
 import '../features/media_library/data/baidu_pan/baidu_pan_remote_data_source.dart';
 import '../features/media_library/data/baidu_pan/baidu_pan_song_download_service.dart';
 import '../features/media_library/data/baidu_pan/baidu_pan_song_source.dart';
-import '../features/media_library/data/baidu_pan/file_baidu_pan_auth_store.dart';
+import '../features/media_library/data/baidu_pan/secure_baidu_pan_auth_store.dart';
 import '../features/media_library/data/baidu_pan/file_baidu_pan_playback_cache.dart';
 import '../features/media_library/data/baidu_pan/file_baidu_pan_source_config_store.dart';
 import '../features/media_library/data/cloud/cloud_playback_cache.dart';
@@ -30,6 +32,10 @@ import '../features/media_library/data/webdav/webdav_credential_store.dart';
 import '../features/media_library/data/webdav/webdav_remote_data_source.dart';
 import '../features/media_library/data/webdav/webdav_song_download_service.dart';
 import '../features/media_library/data/webdav/webdav_song_source.dart';
+import '../features/settings/application/baidu_pan_settings_controller.dart';
+import '../features/settings/application/settings_controller.dart';
+import '../features/settings/application/smb_settings_controller.dart';
+import '../features/settings/application/webdav_settings_controller.dart';
 import '../features/update/application/app_version_source.dart';
 import '../features/update/application/update_controller.dart';
 import '../features/update/application/update_package_downloader.dart';
@@ -56,7 +62,7 @@ KtvController createKtvController({
   final BaiduPanOAuthRepository baiduPanAuthRepository =
       BaiduPanOAuthRepository(
         appCredentials: kBaiduPanAppCredentials,
-        authStore: FileBaiduPanAuthStore(),
+        authStore: SecureBaiduPanAuthStore(),
       );
   final BaiduPanHttpApiClient baiduPanApiClient = BaiduPanHttpApiClient(
     authRepository: baiduPanAuthRepository,
@@ -162,4 +168,88 @@ UpdateController createUpdateController() {
       packageInstaller: MethodChannelUpdatePackageInstaller(),
     ),
   );
+}
+
+class SettingsControllersBundle {
+  const SettingsControllersBundle({
+    required this.settingsController,
+    required this.baiduPanController,
+    required this.webDavController,
+    required this.smbController,
+  });
+
+  final SettingsController settingsController;
+  final BaiduPanSettingsController baiduPanController;
+  final WebDavSettingsController webDavController;
+  final SmbSettingsController smbController;
+
+  void loadAll() {
+    unawaited(baiduPanController.load());
+    unawaited(webDavController.load());
+    unawaited(smbController.load());
+  }
+
+  void dispose() {
+    settingsController.dispose();
+    baiduPanController.dispose();
+    webDavController.dispose();
+    smbController.dispose();
+  }
+}
+
+SettingsControllersBundle createSettingsControllers({
+  required KtvController ktvController,
+  bool loadImmediately = true,
+}) {
+  final SettingsController settingsController = SettingsController(
+    mediaLibraryRepository: ktvController.mediaLibraryRepository,
+    initialDirectoryPath: ktvController.scanDirectoryPath,
+  );
+  final BaiduPanOAuthRepository baiduPanAuthRepository =
+      BaiduPanOAuthRepository(
+        appCredentials: kBaiduPanAppCredentials,
+        authStore: SecureBaiduPanAuthStore(),
+      );
+  final BaiduPanSettingsController baiduPanController =
+      BaiduPanSettingsController(
+        appCredentials: kBaiduPanAppCredentials,
+        apiClient: BaiduPanHttpApiClient(
+          authRepository: baiduPanAuthRepository,
+        ),
+        authRepository: baiduPanAuthRepository,
+        sourceConfigStore: FileBaiduPanSourceConfigStore(),
+      );
+  final FileWebDavSourceConfigStore webDavConfigStore =
+      FileWebDavSourceConfigStore();
+  final SecureWebDavCredentialStore webDavCredentialStore =
+      SecureWebDavCredentialStore();
+  final WebDavSettingsController webDavController = WebDavSettingsController(
+    configStore: webDavConfigStore,
+    credentialStore: webDavCredentialStore,
+    client: WebDavClient(
+      configStore: webDavConfigStore,
+      credentialStore: webDavCredentialStore,
+    ),
+  );
+  final FileSmbSourceConfigStore smbConfigStore = FileSmbSourceConfigStore();
+  final SecureSmbCredentialStore smbCredentialStore =
+      SecureSmbCredentialStore();
+  final SmbSettingsController smbController = SmbSettingsController(
+    configStore: smbConfigStore,
+    credentialStore: smbCredentialStore,
+    client: SmbClient(
+      configStore: smbConfigStore,
+      credentialStore: smbCredentialStore,
+    ),
+  );
+  final SettingsControllersBundle bundle = SettingsControllersBundle(
+    settingsController: settingsController,
+    baiduPanController: baiduPanController,
+    webDavController: webDavController,
+    smbController: smbController,
+  );
+  if (loadImmediately) {
+    bundle.loadAll();
+  }
+  return bundle;
 }

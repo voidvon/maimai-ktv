@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -62,6 +63,73 @@ void main() {
       expect(controller.isPreparingDeviceLogin, isFalse);
     },
   );
+
+  test(
+    'dispose during in-flight load completes safely without starting device login',
+    () async {
+      final Completer<BaiduPanSourceConfig?> loadCompleter =
+          Completer<BaiduPanSourceConfig?>();
+      final _FakeBaiduPanAuthRepository authRepository =
+          _FakeBaiduPanAuthRepository();
+      final BaiduPanSettingsController controller = BaiduPanSettingsController(
+        appCredentials: const BaiduPanAppCredentials(
+          appId: 'app-id',
+          appKey: 'app-key',
+          secretKey: 'secret-key',
+          signKey: 'sign-key',
+        ),
+        apiClient: const _FakeBaiduPanApiClient(),
+        authRepository: authRepository,
+        sourceConfigStore: _DelayedBaiduPanSourceConfigStore(
+          loadCompleter.future,
+        ),
+      );
+
+      final Future<void> pendingLoad = controller.load();
+      controller.dispose();
+
+      loadCompleter.complete(null);
+      await pendingLoad;
+
+      expect(authRepository.createDeviceCodeSessionCallCount, 0);
+    },
+  );
+
+  test(
+    'dispose during in-flight device session creation completes safely',
+    () async {
+      final Completer<BaiduPanDeviceCodeSession> sessionCompleter =
+          Completer<BaiduPanDeviceCodeSession>();
+      final _FakeBaiduPanAuthRepository authRepository =
+          _FakeBaiduPanAuthRepository(
+            deviceSessionFuture: sessionCompleter.future,
+          );
+      final BaiduPanSettingsController controller = buildController(
+        authRepository: authRepository,
+      );
+
+      final Future<void> pendingLoad = controller.load();
+      await pumpEventQueue();
+      controller.dispose();
+
+      sessionCompleter.complete(
+        BaiduPanDeviceCodeSession(
+          deviceCode: 'device-code',
+          userCode: 'user-code',
+          verificationUrl: 'https://example.com/verify',
+          qrcodeUrl: 'https://example.com/qr',
+          expiresAtMillis: DateTime.now()
+              .add(const Duration(minutes: 5))
+              .millisecondsSinceEpoch,
+          intervalSeconds: 5,
+        ),
+      );
+      await pendingLoad;
+
+      expect(authRepository.createDeviceCodeSessionCallCount, 1);
+      expect(controller.deviceCodeSession, isNull);
+    },
+  );
 }
 
 class _FakeBaiduPanApiClient implements BaiduPanApiClient {
@@ -115,6 +183,9 @@ class _FakeBaiduPanApiClient implements BaiduPanApiClient {
 }
 
 class _FakeBaiduPanAuthRepository extends BaiduPanAuthRepository {
+  _FakeBaiduPanAuthRepository({this.deviceSessionFuture});
+
+  final Future<BaiduPanDeviceCodeSession>? deviceSessionFuture;
   int createDeviceCodeSessionCallCount = 0;
 
   @override
@@ -123,6 +194,9 @@ class _FakeBaiduPanAuthRepository extends BaiduPanAuthRepository {
   @override
   Future<BaiduPanDeviceCodeSession> createDeviceCodeSession() async {
     createDeviceCodeSessionCallCount += 1;
+    if (deviceSessionFuture != null) {
+      return deviceSessionFuture!;
+    }
     return BaiduPanDeviceCodeSession(
       deviceCode: 'device-code',
       userCode: 'user-code',
@@ -171,4 +245,13 @@ class _FakeBaiduPanSourceConfigStore extends BaiduPanSourceConfigStore {
   Future<void> clearConfig() async {
     config = null;
   }
+}
+
+class _DelayedBaiduPanSourceConfigStore extends _FakeBaiduPanSourceConfigStore {
+  _DelayedBaiduPanSourceConfigStore(this._loadFuture);
+
+  final Future<BaiduPanSourceConfig?> _loadFuture;
+
+  @override
+  Future<BaiduPanSourceConfig?> loadConfig() => _loadFuture;
 }

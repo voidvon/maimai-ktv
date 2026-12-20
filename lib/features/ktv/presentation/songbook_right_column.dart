@@ -579,18 +579,32 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
         downloadTaskStatus == DownloadTaskStatus.paused ||
         downloadTaskStatus == DownloadTaskStatus.failed;
     final double? downloadProgress = _library.downloadProgressForSong(song);
+    final bool listenToLiveProgress =
+        hasDownloadTask &&
+        _library.downloadProgressListenable != null &&
+        _library.downloadProgressResolver != null;
+    final String languageLabel = _localizedLanguageLabel(
+      context,
+      song.language,
+    );
     return SongTile(
       key: ValueKey<String>(
         'library-song-${song.sourceId}-${song.sourceSongId}-${song.songId}',
       ),
       title: song.title,
       subtitle: isCurrent
-          ? '${song.artist} · ${song.language} · ${context.l10n.currentPlayback}'
+          ? '${song.artist} · $languageLabel · ${context.l10n.currentPlayback}'
           : isQueued
-          ? '${song.artist} · ${song.language} · ${context.l10n.queued}'
-          : '${song.artist} · ${song.language}',
+          ? '${song.artist} · $languageLabel · ${context.l10n.queued}'
+          : '${song.artist} · $languageLabel',
       highlighted: isCurrent,
       downloadProgress: hasDownloadTask ? downloadProgress : null,
+      downloadProgressListenable: listenToLiveProgress
+          ? _library.downloadProgressListenable
+          : null,
+      downloadProgressBuilder: listenToLiveProgress
+          ? () => _library.downloadProgressResolver!(song)
+          : null,
       progressKey: ValueKey<String>('song-download-progress-${song.songId}'),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
@@ -622,6 +636,10 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
   Widget _buildQueueTile(BuildContext context, QueuedSongEntry entry) {
     final Song song = entry.song;
     final double? downloadProgress = _library.downloadProgressForSong(song);
+    final bool listenToLiveProgress =
+        downloadProgress != null &&
+        _library.downloadProgressListenable != null &&
+        _library.downloadProgressResolver != null;
     final Widget? trailing = entry.isCurrent
         ? null
         : Row(
@@ -642,14 +660,24 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
               ),
             ],
           );
+    final String languageLabel = _localizedLanguageLabel(
+      context,
+      song.language,
+    );
     return SongTile(
       key: ValueKey<String>(
         'queue-song-${entry.queueIndex}-${song.sourceId}-${song.sourceSongId}',
       ),
       title: song.title,
-      subtitle: '${song.artist} · ${song.language} · ${entry.subtitle}',
+      subtitle: '${song.artist} · $languageLabel · ${entry.subtitle}',
       highlighted: entry.isCurrent,
       downloadProgress: downloadProgress,
+      downloadProgressListenable: listenToLiveProgress
+          ? _library.downloadProgressListenable
+          : null,
+      downloadProgressBuilder: listenToLiveProgress
+          ? () => _library.downloadProgressResolver!(song)
+          : null,
       progressKey: ValueKey<String>('song-download-progress-${song.songId}'),
       trailing: trailing,
       onTap: entry.isPendingDownload

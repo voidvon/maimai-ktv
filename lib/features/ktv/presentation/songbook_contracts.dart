@@ -44,6 +44,8 @@ class SongBookLibraryViewModel {
     required this.downloadingSongIds,
     this.downloadingSongProgressByKey = const <String, double>{},
     this.downloadTaskStatusByKey = const <String, DownloadTaskStatus>{},
+    this.downloadProgressListenable,
+    this.downloadProgressResolver,
     required this.downloadedSongKeys,
     required this.totalCount,
     required this.pageIndex,
@@ -65,6 +67,8 @@ class SongBookLibraryViewModel {
   final Set<String> downloadingSongIds;
   final Map<String, double> downloadingSongProgressByKey;
   final Map<String, DownloadTaskStatus> downloadTaskStatusByKey;
+  final Listenable? downloadProgressListenable;
+  final double? Function(Song song)? downloadProgressResolver;
   final Set<String> downloadedSongKeys;
   final int totalCount;
   final int pageIndex;
@@ -88,6 +92,10 @@ class SongBookLibraryViewModel {
   }
 
   double? downloadProgressForSong(Song song) {
+    final double? Function(Song song)? resolver = downloadProgressResolver;
+    if (resolver != null) {
+      return resolver(song);
+    }
     final String sourceSongId = song.sourceSongId.trim();
     if (sourceSongId.isEmpty) {
       return null;

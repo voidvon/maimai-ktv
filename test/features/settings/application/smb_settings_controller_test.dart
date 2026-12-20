@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -193,6 +194,36 @@ void main() {
     expect(seenUsername, isEmpty);
     expect(seenPassword, isEmpty);
   });
+
+  test('dispose during in-flight load completes safely', () async {
+    final Completer<SmbSourceConfig?> loadCompleter =
+        Completer<SmbSourceConfig?>();
+    final _DelayedConfigStore configStore = _DelayedConfigStore(
+      loadCompleter.future,
+    );
+    final _MemoryCredentialStore credentialStore = _MemoryCredentialStore()
+      ..password = 'secret';
+    final SmbSettingsController controller = _buildController(
+      configStore,
+      credentialStore,
+    );
+
+    final Future<void> pendingLoad = controller.load();
+    controller.dispose();
+
+    loadCompleter.complete(
+      const SmbSourceConfig(
+        sourceRootId: 'smb:1',
+        rootPath: '/KTV',
+        displayName: 'SMB',
+        host: 'nas.local',
+        share: 'media',
+        username: 'alice',
+        domain: '',
+      ),
+    );
+    await pendingLoad;
+  });
 }
 
 SmbRemoteFile _directory(String path) {
@@ -239,6 +270,15 @@ class _MemoryConfigStore extends SmbSourceConfigStore {
   Future<void> saveConfig(SmbSourceConfig config) async {
     this.config = config;
   }
+}
+
+class _DelayedConfigStore extends _MemoryConfigStore {
+  _DelayedConfigStore(this._loadFuture);
+
+  final Future<SmbSourceConfig?> _loadFuture;
+
+  @override
+  Future<SmbSourceConfig?> loadConfig() => _loadFuture;
 }
 
 class _MemoryCredentialStore implements SmbCredentialStore {
