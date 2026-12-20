@@ -8,6 +8,7 @@ import '../../../core/localization/localization_extensions.dart';
 import '../../../core/models/artist.dart';
 import '../../../core/models/song.dart';
 import '../../../core/search/song_search_matcher.dart';
+import '../../../l10n/generated/app_localizations.dart';
 import '../application/download_manager_models.dart';
 import '../application/ktv_controller.dart';
 import 'queue_page.dart';
@@ -32,15 +33,32 @@ class SongBookRightColumn extends StatefulWidget {
     required this.viewModel,
     required this.callbacks,
     this.compact = false,
+    this.contentListenable,
+    this.viewModelBuilder,
   });
 
   final PlayerController controller;
   final SongBookViewModel viewModel;
   final SongBookCallbacks callbacks;
   final bool compact;
+  final Listenable? contentListenable;
+  final SongBookViewModel Function()? viewModelBuilder;
 
   @override
   State<SongBookRightColumn> createState() => _SongBookRightColumnState();
+}
+
+typedef _ActionRowSnapshot = ({int queueCount, bool isQueueRoute});
+typedef _HeaderSnapshot = ({
+  KtvRoute route,
+  SongBookMode songBookMode,
+  String selectedLanguage,
+  String? selectedArtist,
+  String breadcrumbLabel,
+});
+
+class _SignalNotifier extends ChangeNotifier {
+  void emit() => notifyListeners();
 }
 
 class _SongBookRightColumnState extends State<SongBookRightColumn> {
@@ -49,15 +67,24 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
   static const double _artistTileHeight = 104;
   static const double _artistTargetTileWidth = 64;
   static const double _queueTileHeight = _songTileHeight;
-  static const double _loadMoreThreshold = 360;
+  static const double _loadMoreThreshold = 1200;
   static const double _loadMoreFooterHeight = 44;
 
   late final ScrollController _scrollController;
+  final _SignalNotifier _actionRowNotifier = _SignalNotifier();
+  final _SignalNotifier _headerNotifier = _SignalNotifier();
+  final _SignalNotifier _listNotifier = _SignalNotifier();
+  Listenable? _attachedContentListenable;
+  late SongBookViewModel _currentViewModel;
+  late _ActionRowSnapshot _actionRowSnapshot;
+  late _HeaderSnapshot _headerSnapshot;
   bool _isLoadMoreRequestPending = false;
   bool _isFillViewportCheckScheduled = false;
   bool _isScrollResetScheduled = false;
 
-  SongBookViewModel get _viewModel => widget.viewModel;
+  bool get _usesSlicedUpdates =>
+      widget.contentListenable != null && widget.viewModelBuilder != null;
+  SongBookViewModel get _viewModel => _currentViewModel;
   SongBookCallbacks get _callbacks => widget.callbacks;
   SongBookNavigationViewModel get _navigation => _viewModel.navigation;
   SongBookLibraryViewModel get _library => _viewModel.library;
@@ -66,22 +93,70 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
   SongBookLibraryCallbacks get _libraryCallbacks => _callbacks.library;
   SongBookPlaybackCallbacks get _playbackCallbacks => _callbacks.playback;
 
-  @override
-  void initState() {
-    super.initState();
-    _scrollController = ScrollController(keepScrollOffset: false)
-      ..addListener(_handleScroll);
-    _scheduleFillViewportCheck();
+  SongBookViewModel _resolveCurrentViewModel() {
+    return _usesSlicedUpdates ? widget.viewModelBuilder!() : widget.viewModel;
   }
 
-  @override
-  void didUpdateWidget(covariant SongBookRightColumn oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final SongBookLibraryViewModel oldLibrary = oldWidget.viewModel.library;
-    final SongBookLibraryViewModel nextLibrary = widget.viewModel.library;
+  _ActionRowSnapshot _buildActionRowSnapshot(SongBookViewModel viewModel) {
+    return (
+      queueCount: viewModel.playback.queuedSongs.length,
+      isQueueRoute: viewModel.navigation.route == KtvRoute.queueList,
+    );
+  }
+
+  _HeaderSnapshot _buildHeaderSnapshot(SongBookViewModel viewModel) {
+    return (
+      route: viewModel.navigation.route,
+      songBookMode: viewModel.navigation.songBookMode,
+      selectedLanguage: viewModel.library.selectedLanguage,
+      selectedArtist: viewModel.navigation.selectedArtist,
+      breadcrumbLabel: viewModel.navigation.breadcrumbLabel,
+    );
+  }
+
+  void _syncContentListener() {
+    final Listenable? target = _usesSlicedUpdates
+        ? widget.contentListenable
+        : null;
+    if (identical(_attachedContentListenable, target)) {
+      return;
+    }
+    _attachedContentListenable?.removeListener(_handleContentListenableChanged);
+    _attachedContentListenable = target;
+    _attachedContentListenable?.addListener(_handleContentListenableChanged);
+  }
+
+  void _handleContentListenableChanged() {
+    if (!mounted || !_usesSlicedUpdates) {
+      return;
+    }
+    final SongBookViewModel previous = _currentViewModel;
+    final SongBookViewModel next = widget.viewModelBuilder!();
+    _currentViewModel = next;
+    _handleViewModelChanged(previous, next);
+    final _ActionRowSnapshot nextActionRowSnapshot = _buildActionRowSnapshot(
+      next,
+    );
+    if (nextActionRowSnapshot != _actionRowSnapshot) {
+      _actionRowSnapshot = nextActionRowSnapshot;
+      _actionRowNotifier.emit();
+    }
+    final _HeaderSnapshot nextHeaderSnapshot = _buildHeaderSnapshot(next);
+    if (nextHeaderSnapshot != _headerSnapshot) {
+      _headerSnapshot = nextHeaderSnapshot;
+      _headerNotifier.emit();
+    }
+    _listNotifier.emit();
+  }
+
+  void _handleViewModelChanged(
+    SongBookViewModel previous,
+    SongBookViewModel next,
+  ) {
+    final SongBookLibraryViewModel oldLibrary = previous.library;
+    final SongBookLibraryViewModel nextLibrary = next.library;
     final bool contentChanged =
-        _contentIdentity(oldWidget.viewModel) !=
-        _contentIdentity(widget.viewModel);
+        _contentIdentity(previous) != _contentIdentity(next);
     final bool accumulatedItemsWereReset =
         oldLibrary.pageIndex > 0 && nextLibrary.pageIndex == 0;
     if (contentChanged || accumulatedItemsWereReset) {
@@ -105,7 +180,35 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    _currentViewModel = _resolveCurrentViewModel();
+    _actionRowSnapshot = _buildActionRowSnapshot(_currentViewModel);
+    _headerSnapshot = _buildHeaderSnapshot(_currentViewModel);
+    _syncContentListener();
+    _scrollController = ScrollController(keepScrollOffset: false)
+      ..addListener(_handleScroll);
+    _scheduleFillViewportCheck();
+  }
+
+  @override
+  void didUpdateWidget(covariant SongBookRightColumn oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncContentListener();
+    final SongBookViewModel previous = _currentViewModel;
+    final SongBookViewModel next = _resolveCurrentViewModel();
+    _currentViewModel = next;
+    _actionRowSnapshot = _buildActionRowSnapshot(next);
+    _headerSnapshot = _buildHeaderSnapshot(next);
+    _handleViewModelChanged(previous, next);
+  }
+
+  @override
   void dispose() {
+    _attachedContentListenable?.removeListener(_handleContentListenableChanged);
+    _actionRowNotifier.dispose();
+    _headerNotifier.dispose();
+    _listNotifier.dispose();
     _scrollController
       ..removeListener(_handleScroll)
       ..dispose();
@@ -228,9 +331,9 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
     );
   }
 
-  int _resolveCompactViewportRows(
-    MediaQueryData media, {
+  int _resolveCompactViewportRows({
     required bool isLandscape,
+    required double viewportHeight,
     required bool isArtistOverview,
   }) {
     if (isLandscape) {
@@ -239,11 +342,10 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
       }
       return 4;
     }
-    final double height = media.size.height;
-    if (height >= 760) {
+    if (viewportHeight >= 760) {
       return 6;
     }
-    if (height >= 640) {
+    if (viewportHeight >= 640) {
       return 5;
     }
     return 4;
@@ -258,60 +360,72 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
 
   @override
   Widget build(BuildContext context) {
-    final MediaQueryData media = MediaQuery.of(context);
-    final bool isLandscape = media.orientation == Orientation.landscape;
-    final bool isQueueRoute = _navigation.route == KtvRoute.queueList;
-    final bool isFavoritesMode =
-        _navigation.songBookMode == SongBookMode.favorites;
-    final bool isFrequentMode =
-        _navigation.songBookMode == SongBookMode.frequent;
-    final bool isArtistOverview =
-        !isQueueRoute &&
-        _navigation.songBookMode == SongBookMode.artists &&
-        _navigation.selectedArtist == null;
-    final Set<String> favoriteSongIds = _library.favoriteSongIds;
-    final Song? currentSong =
-        widget.controller.hasMedia && _playback.queuedSongs.isNotEmpty
-        ? _playback.queuedSongs.first
-        : null;
-    final Set<Song> queuedSongSet = isQueueRoute
-        ? const <Song>{}
-        : _playback.queuedSongs.toSet();
-    final int compactViewportRows = _resolveCompactViewportRows(
-      media,
-      isLandscape: isLandscape,
-      isArtistOverview: isArtistOverview,
-    );
-    final double tileHeight = isQueueRoute
-        ? _queueTileHeight
-        : isArtistOverview
-        ? _artistTileHeight
-        : _songTileHeight;
-    final List<QueuedSongEntry> filteredQueueEntries = isQueueRoute
-        ? _resolveFilteredQueueEntries()
-        : const <QueuedSongEntry>[];
+    final bool isLandscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
+    final double viewportHeight = MediaQuery.sizeOf(context).height;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        SongBookActionRow(
-          controller: widget.controller,
-          queueCount: _playback.queuedSongs.length,
-          compact: widget.compact,
-          onQueuePressed: isQueueRoute
-              ? null
-              : _navigationCallbacks.onQueuePressed,
-          onSettingsPressed: _navigationCallbacks.onSettingsPressed,
-          onToggleAudioMode: _playbackCallbacks.onToggleAudioMode,
-          onTogglePlayback: _playbackCallbacks.onTogglePlayback,
-          onRestartPlayback: _playbackCallbacks.onRestartPlayback,
-          onSkipSong: _playbackCallbacks.onSkipSong,
+        ListenableBuilder(
+          listenable: _actionRowNotifier,
+          builder: (BuildContext context, _) => _buildActionRow(),
         ),
         const SizedBox(height: 8),
+        ListenableBuilder(
+          listenable: _headerNotifier,
+          builder: (BuildContext context, _) => _buildHeader(context),
+        ),
+        if (widget.compact)
+          ListenableBuilder(
+            listenable: _listNotifier,
+            builder: (BuildContext context, _) => _buildGridSection(
+              context,
+              isLandscape: isLandscape,
+              viewportHeight: viewportHeight,
+            ),
+          )
+        else
+          Expanded(
+            child: ListenableBuilder(
+              listenable: _listNotifier,
+              builder: (BuildContext context, _) => _buildGridSection(
+                context,
+                isLandscape: isLandscape,
+                viewportHeight: viewportHeight,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildActionRow() {
+    final bool isQueueRoute = _navigation.route == KtvRoute.queueList;
+    return SongBookActionRow(
+      controller: widget.controller,
+      queueCount: _playback.queuedSongs.length,
+      compact: widget.compact,
+      onQueuePressed: isQueueRoute ? null : _navigationCallbacks.onQueuePressed,
+      onSettingsPressed: _navigationCallbacks.onSettingsPressed,
+      onToggleAudioMode: _playbackCallbacks.onToggleAudioMode,
+      onTogglePlayback: _playbackCallbacks.onTogglePlayback,
+      onRestartPlayback: _playbackCallbacks.onRestartPlayback,
+      onSkipSong: _playbackCallbacks.onSkipSong,
+    );
+  }
+
+  Widget _buildHeader(BuildContext context) {
+    final AppLocalizations l10n = context.l10n;
+    final bool isQueueRoute = _navigation.route == KtvRoute.queueList;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
         Row(
           children: <Widget>[
             ActionPill(
-              label: context.l10n.back,
+              label: l10n.back,
               icon: Icons.arrow_back_ios_new_rounded,
               onPressed: _navigationCallbacks.onBackPressed,
               padding: const EdgeInsets.fromLTRB(8, 5, 14, 5),
@@ -319,7 +433,7 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                _localizedBreadcrumb(context, _navigation.breadcrumbLabel),
+                _localizedBreadcrumb(l10n, _navigation.breadcrumbLabel),
                 style: const TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
@@ -356,7 +470,7 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
                               vertical: 3,
                             ),
                             child: Text(
-                              _localizedLanguageLabel(context, language),
+                              _localizedLanguageLabel(l10n, language),
                               style: TextStyle(
                                 fontSize: 9,
                                 fontWeight: selected
@@ -377,56 +491,80 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
           ),
           const SizedBox(height: 12),
         ],
-        if (widget.compact)
-          SizedBox(
-            height: _computeGridHeight(
-              rowsPerPage: compactViewportRows,
-              tileHeight: tileHeight,
-            ),
-            child: LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints constraints) {
-                return _buildScrollableContent(
-                  context,
-                  availableWidth: constraints.maxWidth,
-                  isQueueRoute: isQueueRoute,
-                  isArtistOverview: isArtistOverview,
-                  isFavoritesMode: isFavoritesMode,
-                  isFrequentMode: isFrequentMode,
-                  favoriteSongIds: favoriteSongIds,
-                  currentSong: currentSong,
-                  queuedSongSet: queuedSongSet,
-                  filteredQueueEntries: filteredQueueEntries,
-                  tileHeight: tileHeight,
-                );
-              },
-            ),
-          )
-        else
-          Expanded(
-            child: LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints constraints) {
-                return _buildScrollableContent(
-                  context,
-                  availableWidth: constraints.maxWidth,
-                  isQueueRoute: isQueueRoute,
-                  isArtistOverview: isArtistOverview,
-                  isFavoritesMode: isFavoritesMode,
-                  isFrequentMode: isFrequentMode,
-                  favoriteSongIds: favoriteSongIds,
-                  currentSong: currentSong,
-                  queuedSongSet: queuedSongSet,
-                  filteredQueueEntries: filteredQueueEntries,
-                  tileHeight: tileHeight,
-                );
-              },
-            ),
-          ),
       ],
     );
   }
 
-  Widget _buildScrollableContent(
+  Widget _buildGridSection(
     BuildContext context, {
+    required bool isLandscape,
+    required double viewportHeight,
+  }) {
+    final AppLocalizations l10n = context.l10n;
+    final bool isQueueRoute = _navigation.route == KtvRoute.queueList;
+    final bool isFavoritesMode =
+        _navigation.songBookMode == SongBookMode.favorites;
+    final bool isFrequentMode =
+        _navigation.songBookMode == SongBookMode.frequent;
+    final bool isArtistOverview =
+        !isQueueRoute &&
+        _navigation.songBookMode == SongBookMode.artists &&
+        _navigation.selectedArtist == null;
+    final Set<String> favoriteSongIds = _library.favoriteSongIds;
+    final Song? currentSong =
+        widget.controller.hasMedia && _playback.queuedSongs.isNotEmpty
+        ? _playback.queuedSongs.first
+        : null;
+    final Set<Song> queuedSongSet = isQueueRoute
+        ? const <Song>{}
+        : _playback.queuedSongs.toSet();
+    final double tileHeight = isQueueRoute
+        ? _queueTileHeight
+        : isArtistOverview
+        ? _artistTileHeight
+        : _songTileHeight;
+    final List<QueuedSongEntry> filteredQueueEntries = isQueueRoute
+        ? _resolveFilteredQueueEntries(l10n)
+        : const <QueuedSongEntry>[];
+
+    final Widget content = LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        return _buildScrollableContent(
+          l10n,
+          availableWidth: constraints.maxWidth,
+          isQueueRoute: isQueueRoute,
+          isArtistOverview: isArtistOverview,
+          isFavoritesMode: isFavoritesMode,
+          isFrequentMode: isFrequentMode,
+          favoriteSongIds: favoriteSongIds,
+          currentSong: currentSong,
+          queuedSongSet: queuedSongSet,
+          filteredQueueEntries: filteredQueueEntries,
+          tileHeight: tileHeight,
+        );
+      },
+    );
+
+    if (!widget.compact) {
+      return content;
+    }
+
+    final int compactViewportRows = _resolveCompactViewportRows(
+      isLandscape: isLandscape,
+      viewportHeight: viewportHeight,
+      isArtistOverview: isArtistOverview,
+    );
+    return SizedBox(
+      height: _computeGridHeight(
+        rowsPerPage: compactViewportRows,
+        tileHeight: tileHeight,
+      ),
+      child: content,
+    );
+  }
+
+  Widget _buildScrollableContent(
+    AppLocalizations l10n, {
     required double availableWidth,
     required bool isQueueRoute,
     required bool isArtistOverview,
@@ -444,18 +582,19 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
     final bool useCompactSongTile = tileHeight < 42;
     if (isQueueRoute) {
       if (_playback.queuedSongs.isEmpty) {
-        return EmptyContentCard(message: context.l10n.emptyQueue);
+        return EmptyContentCard(message: l10n.emptyQueue);
       }
       if (filteredQueueEntries.isEmpty) {
-        return EmptyContentCard(message: context.l10n.noQueueMatches);
+        return EmptyContentCard(message: l10n.noQueueMatches);
       }
       return _buildLazyGrid(
+        l10n,
         crossAxisCount: crossAxisCount,
         tileHeight: tileHeight,
         itemCount: filteredQueueEntries.length,
         itemBuilder: (BuildContext context, int index) {
           return _buildQueueTile(
-            context,
+            l10n,
             filteredQueueEntries[index],
             compact: useCompactSongTile,
           );
@@ -470,28 +609,26 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
         _navigation.songBookMode != SongBookMode.frequent;
     if (!_library.hasConfiguredDirectory &&
         _navigation.libraryScope == LibraryScope.localOnly) {
-      return EmptyContentCard(message: context.l10n.noLocalDirectory);
+      return EmptyContentCard(message: l10n.noLocalDirectory);
     }
     if (needsAggregatedSourceConfiguration &&
         _library.songs.isEmpty &&
         _library.artists.isEmpty &&
         _library.scanErrorMessage == null) {
-      return EmptyContentCard(message: context.l10n.noDataSource);
+      return EmptyContentCard(message: l10n.noDataSource);
     }
     if (_library.isScanning &&
         _library.totalCount == 0 &&
         _library.songs.isEmpty &&
         _library.artists.isEmpty) {
-      return EmptyContentCard(message: context.l10n.scanningLocalSongs);
+      return EmptyContentCard(message: l10n.scanningLocalSongs);
     }
     if (_library.isLoadingPage &&
         _library.totalCount == 0 &&
         _library.songs.isEmpty &&
         _library.artists.isEmpty) {
       return EmptyContentCard(
-        message: isArtistOverview
-            ? context.l10n.loadingArtists
-            : context.l10n.loadingSongs,
+        message: isArtistOverview ? l10n.loadingArtists : l10n.loadingSongs,
       );
     }
     if (_library.scanErrorMessage != null &&
@@ -501,7 +638,7 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
     }
     if (isArtistOverview) {
       if (_library.artists.isEmpty) {
-        return EmptyContentCard(message: context.l10n.noMatchingArtists);
+        return EmptyContentCard(message: l10n.noMatchingArtists);
       }
       final double artistTileWidth = math.max(
         0,
@@ -516,6 +653,7 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
         compact: useCompactArtistLayout,
       );
       return _buildLazyGrid(
+        l10n,
         crossAxisCount: crossAxisCount,
         tileHeight: tileHeight,
         itemCount: _library.artists.length,
@@ -535,6 +673,7 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
     if (_library.songs.isEmpty) {
       if (_library.hasMore) {
         return _buildLazyGrid(
+          l10n,
           crossAxisCount: crossAxisCount,
           tileHeight: tileHeight,
           itemCount: 0,
@@ -545,22 +684,23 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
       }
       return EmptyContentCard(
         message: isFavoritesMode
-            ? context.l10n.noFavorites
+            ? l10n.noFavorites
             : isFrequentMode
-            ? context.l10n.noFrequentSongs
+            ? l10n.noFrequentSongs
             : _navigation.selectedArtist == null
-            ? context.l10n.noPlayableVideos
-            : context.l10n.noArtistSongs,
+            ? l10n.noPlayableVideos
+            : l10n.noArtistSongs,
       );
     }
     return _buildLazyGrid(
+      l10n,
       crossAxisCount: crossAxisCount,
       tileHeight: tileHeight,
       itemCount: _library.songs.length,
       showLoadMoreFooter: true,
       itemBuilder: (BuildContext context, int index) {
         return _buildLibrarySongTile(
-          context,
+          l10n,
           _library.songs[index],
           favoriteSongIds: favoriteSongIds,
           currentSong: currentSong,
@@ -571,7 +711,8 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
     );
   }
 
-  Widget _buildLazyGrid({
+  Widget _buildLazyGrid(
+    AppLocalizations l10n, {
     required int crossAxisCount,
     required double tileHeight,
     required int itemCount,
@@ -579,38 +720,37 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
     bool showLoadMoreFooter = false,
   }) {
     return RepaintBoundary(
-      child: Material(
-        type: MaterialType.transparency,
-        child: CustomScrollView(
-          controller: _scrollController,
-          scrollCacheExtent: ScrollCacheExtent.pixels(tileHeight * 8),
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          slivers: <Widget>[
-            SliverGrid(
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: crossAxisCount,
-                mainAxisSpacing: _gridSpacing,
-                crossAxisSpacing: _gridSpacing,
-                mainAxisExtent: tileHeight,
-              ),
-              delegate: SliverChildBuilderDelegate(
-                itemBuilder,
-                childCount: itemCount,
-                addAutomaticKeepAlives: false,
-              ),
+      child: CustomScrollView(
+        controller: _scrollController,
+        scrollCacheExtent: ScrollCacheExtent.pixels(tileHeight * 8),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        slivers: <Widget>[
+          SliverGrid(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: crossAxisCount,
+              mainAxisSpacing: _gridSpacing,
+              crossAxisSpacing: _gridSpacing,
+              mainAxisExtent: tileHeight,
             ),
-            SliverToBoxAdapter(
-              child: showLoadMoreFooter
-                  ? _buildLoadMoreFooter()
-                  : const SizedBox(height: 12),
+            delegate: SliverChildBuilderDelegate(
+              itemBuilder,
+              childCount: itemCount,
+              addAutomaticKeepAlives: false,
+              addRepaintBoundaries: false,
+              addSemanticIndexes: false,
             ),
-          ],
-        ),
+          ),
+          SliverToBoxAdapter(
+            child: showLoadMoreFooter
+                ? _buildLoadMoreFooter(l10n)
+                : const SizedBox(height: 12),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildLoadMoreFooter() {
+  Widget _buildLoadMoreFooter(AppLocalizations l10n) {
     if (_library.isLoadingPage) {
       return const SizedBox(
         height: _loadMoreFooterHeight,
@@ -626,11 +766,14 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
       return SizedBox(
         height: _loadMoreFooterHeight,
         child: Center(
-          child: IconButton(
-            tooltip: context.l10n.retry,
-            onPressed: () => _requestLoadMore(retry: true),
-            icon: const Icon(Icons.refresh_rounded),
-            color: const Color(0xFFFF8A8A),
+          child: Material(
+            type: MaterialType.transparency,
+            child: IconButton(
+              tooltip: l10n.retry,
+              onPressed: () => _requestLoadMore(retry: true),
+              icon: const Icon(Icons.refresh_rounded),
+              color: const Color(0xFFFF8A8A),
+            ),
           ),
         ),
       );
@@ -639,7 +782,7 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
   }
 
   Widget _buildLibrarySongTile(
-    BuildContext context,
+    AppLocalizations l10n,
     Song song, {
     required Set<String> favoriteSongIds,
     required Song? currentSong,
@@ -663,20 +806,19 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
         hasDownloadTask &&
         _library.downloadProgressListenable != null &&
         _library.downloadProgressResolver != null;
-    final String languageLabel = _localizedLanguageLabel(
-      context,
-      song.language,
-    );
+    final String languageLabel = _localizedLanguageLabel(l10n, song.language);
+    final double actionIconSize = compact ? 14 : 16;
     return SongTile(
       key: ValueKey<String>(
         'library-song-${song.sourceId}-${song.sourceSongId}-${song.songId}',
       ),
       title: song.title,
       subtitle: isCurrent
-          ? '${song.artist} · $languageLabel · ${context.l10n.currentPlayback}'
+          ? '${song.artist} · $languageLabel · ${l10n.currentPlayback}'
           : isQueued
-          ? '${song.artist} · $languageLabel · ${context.l10n.queued}'
+          ? '${song.artist} · $languageLabel · ${l10n.queued}'
           : '${song.artist} · $languageLabel',
+      l10n: l10n,
       highlighted: isCurrent,
       compact: compact,
       downloadProgress: hasDownloadTask ? downloadProgress : null,
@@ -691,16 +833,23 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           if (showCloudStatus && !hasDownloadTask) ...<Widget>[
-            const SongTileIconButton(
-              icon: Icons.cloud_rounded,
-              preserveColorWhenDisabled: true,
-            ),
+            compact
+                ? const SongTileIconButton(
+                    icon: Icons.cloud_rounded,
+                    iconSize: 14,
+                    preserveColorWhenDisabled: true,
+                  )
+                : const SongTileIconButton(
+                    icon: Icons.cloud_rounded,
+                    preserveColorWhenDisabled: true,
+                  ),
             const SizedBox(width: 4),
           ],
           SongTileIconButton(
             icon: isFavorite
                 ? Icons.favorite_rounded
                 : Icons.favorite_border_rounded,
+            iconSize: actionIconSize,
             color: isFavorite
                 ? const Color(0xFFFF7AA2)
                 : const Color(0xB8F3DAFF),
@@ -715,7 +864,7 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
   }
 
   Widget _buildQueueTile(
-    BuildContext context,
+    AppLocalizations l10n,
     QueuedSongEntry entry, {
     required bool compact,
   }) {
@@ -725,6 +874,7 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
         downloadProgress != null &&
         _library.downloadProgressListenable != null &&
         _library.downloadProgressResolver != null;
+    final double actionIconSize = compact ? 14 : 16;
     final Widget? trailing = entry.isCurrent
         ? null
         : Row(
@@ -733,6 +883,7 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
               if (entry.showPinAction) ...<Widget>[
                 SongTileIconButton(
                   icon: Icons.vertical_align_top_rounded,
+                  iconSize: actionIconSize,
                   onPressed: entry.canPinToTop
                       ? () => _playbackCallbacks.onPrioritizeQueuedSong(song)
                       : null,
@@ -741,20 +892,19 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
               ],
               SongTileIconButton(
                 icon: Icons.delete_outline_rounded,
+                iconSize: actionIconSize,
                 onPressed: () => _playbackCallbacks.onRemoveQueuedSong(song),
               ),
             ],
           );
-    final String languageLabel = _localizedLanguageLabel(
-      context,
-      song.language,
-    );
+    final String languageLabel = _localizedLanguageLabel(l10n, song.language);
     return SongTile(
       key: ValueKey<String>(
         'queue-song-${entry.queueIndex}-${song.sourceId}-${song.sourceSongId}',
       ),
       title: song.title,
       subtitle: '${song.artist} · $languageLabel · ${entry.subtitle}',
+      l10n: l10n,
       highlighted: entry.isCurrent,
       compact: compact,
       downloadProgress: downloadProgress,
@@ -772,7 +922,7 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
     );
   }
 
-  List<QueuedSongEntry> _resolveFilteredQueueEntries() {
+  List<QueuedSongEntry> _resolveFilteredQueueEntries(AppLocalizations l10n) {
     final String normalizedQuery = _library.searchQuery.trim().toLowerCase();
     final bool hasCurrentPlayback =
         widget.controller.hasMedia && _playback.queuedSongs.isNotEmpty;
@@ -801,18 +951,16 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
                 !isPendingDownload && entry.key > (hasCurrentPlayback ? 1 : 0),
             showPinAction: !isPendingDownload,
             subtitle: hasCurrentPlayback && entry.key == 0
-                ? context.l10n.currentPlayback
+                ? l10n.currentPlayback
                 : isPendingDownload
                 ? (isDownloading
-                      ? context.l10n.downloading
+                      ? l10n.downloading
                       : isPausedDownload
-                      ? context.l10n.downloadPaused
+                      ? l10n.downloadPaused
                       : isFailedDownload
-                      ? context.l10n.downloadError
-                      : context.l10n.waitingForDownload)
-                : context.l10n.queuePosition(
-                    entry.key + (hasCurrentPlayback ? 0 : 1),
-                  ),
+                      ? l10n.downloadError
+                      : l10n.waitingForDownload)
+                : l10n.queuePosition(entry.key + (hasCurrentPlayback ? 0 : 1)),
           );
         });
     if (normalizedQuery.isEmpty) {
@@ -827,32 +975,32 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
   }
 }
 
-String _localizedLanguageLabel(BuildContext context, String language) {
+String _localizedLanguageLabel(AppLocalizations l10n, String language) {
   return switch (language) {
-    '全部' => context.l10n.allLanguages,
-    '国语' => context.l10n.mandarin,
-    '粤语' => context.l10n.cantonese,
-    '闽南语' => context.l10n.minNan,
-    '英语' => context.l10n.englishLanguage,
-    '日语' => context.l10n.japanese,
-    '韩语' => context.l10n.korean,
-    '其它' => context.l10n.otherLanguage,
+    '全部' => l10n.allLanguages,
+    '国语' => l10n.mandarin,
+    '粤语' => l10n.cantonese,
+    '闽南语' => l10n.minNan,
+    '英语' => l10n.englishLanguage,
+    '日语' => l10n.japanese,
+    '韩语' => l10n.korean,
+    '其它' => l10n.otherLanguage,
     _ => language,
   };
 }
 
-String _localizedBreadcrumb(BuildContext context, String breadcrumb) {
+String _localizedBreadcrumb(AppLocalizations l10n, String breadcrumb) {
   return breadcrumb
       .split(' / ')
       .map((String segment) {
         return switch (segment) {
-          '主页' => context.l10n.home,
-          '歌名' => context.l10n.songTitle,
-          '歌星' => context.l10n.artist,
-          '本地' => context.l10n.local,
-          '收藏' => context.l10n.favorites,
-          '常唱' => context.l10n.frequent,
-          '已点' => context.l10n.queued,
+          '主页' => l10n.home,
+          '歌名' => l10n.songTitle,
+          '歌星' => l10n.artist,
+          '本地' => l10n.local,
+          '收藏' => l10n.favorites,
+          '常唱' => l10n.frequent,
+          '已点' => l10n.queued,
           _ => segment,
         };
       })

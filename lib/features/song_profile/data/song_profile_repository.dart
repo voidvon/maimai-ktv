@@ -12,11 +12,15 @@ class SongProfileRepository {
   final SongProfileDatabase _database;
   _SongIdSnapshot? _songIdSnapshot;
   int _songIdSnapshotGeneration = 0;
+  Set<String>? _favoriteSongIdsCache;
+  Future<Set<String>>? _pendingFavoriteSongIdsLoad;
+  int _favoriteSongIdsCacheGeneration = 0;
 
   static const String _listSeparator = '\n';
 
   Future<void> close() async {
     _invalidateSongIdSnapshot();
+    _invalidateFavoriteSongIdsCache();
     await _database.close();
   }
 
@@ -47,6 +51,16 @@ class SongProfileRepository {
         return nextIsFavorite;
       });
       _invalidateSongIdSnapshot();
+      final Set<String>? cachedFavoriteIds = _favoriteSongIdsCache;
+      if (cachedFavoriteIds != null) {
+        if (nextIsFavorite) {
+          cachedFavoriteIds.add(song.songId);
+        } else {
+          cachedFavoriteIds.remove(song.songId);
+        }
+      } else {
+        _invalidateFavoriteSongIdsCache();
+      }
       return nextIsFavorite;
     } catch (error, stackTrace) {
       _logError('toggleFavorite', error, stackTrace);
@@ -112,28 +126,71 @@ class SongProfileRepository {
     }
 
     try {
-      final Database database = await _database.database;
-      final String placeholders = List<String>.filled(
-        normalizedSongIds.length,
-        '?',
-      ).join(', ');
-      final List<Map<String, Object?>> rows = await database.rawQuery('''
-        SELECT ${SongProfileDatabase.columnSongId}
-        FROM ${SongProfileDatabase.tableName}
-        WHERE ${SongProfileDatabase.columnSongId} IN ($placeholders)
-          AND ${SongProfileDatabase.columnIsFavorite} = 1
-        ''', normalizedSongIds);
-      return rows
-          .map(
-            (Map<String, Object?> row) =>
-                row[SongProfileDatabase.columnSongId]?.toString() ?? '',
-          )
-          .where((String songId) => songId.isNotEmpty)
-          .toSet();
+      final Set<String> allFavoriteIds = await _loadAllFavoriteSongIds();
+      if (allFavoriteIds.isEmpty) {
+        return <String>{};
+      }
+      final Set<String> matched = <String>{};
+      for (final String songId in normalizedSongIds) {
+        if (allFavoriteIds.contains(songId)) {
+          matched.add(songId);
+        }
+      }
+      return matched;
     } catch (error, stackTrace) {
       _logError('loadFavoriteSongIds', error, stackTrace);
       return <String>{};
     }
+  }
+
+  Future<Set<String>> _loadAllFavoriteSongIds() {
+    final Set<String>? cached = _favoriteSongIdsCache;
+    if (cached != null) {
+      return Future<Set<String>>.value(cached);
+    }
+    final Future<Set<String>>? pending = _pendingFavoriteSongIdsLoad;
+    if (pending != null) {
+      return pending;
+    }
+    final int generation = _favoriteSongIdsCacheGeneration;
+    late final Future<Set<String>> loadFuture;
+    loadFuture = _fetchAllFavoriteSongIds(generation: generation).whenComplete(
+      () {
+        if (identical(_pendingFavoriteSongIdsLoad, loadFuture)) {
+          _pendingFavoriteSongIdsLoad = null;
+        }
+      },
+    );
+    _pendingFavoriteSongIdsLoad = loadFuture;
+    return loadFuture;
+  }
+
+  Future<Set<String>> _fetchAllFavoriteSongIds({
+    required int generation,
+  }) async {
+    final Database database = await _database.database;
+    final List<Map<String, Object?>> rows = await database.rawQuery('''
+      SELECT ${SongProfileDatabase.columnSongId}
+      FROM ${SongProfileDatabase.tableName}
+      WHERE ${SongProfileDatabase.columnIsFavorite} = 1
+      ''');
+    final Set<String> favoriteIds = rows
+        .map(
+          (Map<String, Object?> row) =>
+              row[SongProfileDatabase.columnSongId]?.toString() ?? '',
+        )
+        .where((String songId) => songId.isNotEmpty)
+        .toSet();
+    if (_favoriteSongIdsCacheGeneration == generation) {
+      _favoriteSongIdsCache = favoriteIds;
+    }
+    return favoriteIds;
+  }
+
+  void _invalidateFavoriteSongIdsCache() {
+    _favoriteSongIdsCacheGeneration += 1;
+    _favoriteSongIdsCache = null;
+    _pendingFavoriteSongIdsLoad = null;
   }
 
   Future<List<String>> queryFavoriteSongIds({

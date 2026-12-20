@@ -34,6 +34,8 @@ class SongBookPage extends StatelessWidget {
     required this.viewModel,
     required this.callbacks,
     this.compact = false,
+    this.contentListenable,
+    this.viewModelBuilder,
   });
 
   final PlayerController controller;
@@ -41,6 +43,8 @@ class SongBookPage extends StatelessWidget {
   final SongBookViewModel viewModel;
   final SongBookCallbacks callbacks;
   final bool compact;
+  final Listenable? contentListenable;
+  final SongBookViewModel Function()? viewModelBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -54,21 +58,25 @@ class SongBookPage extends StatelessWidget {
       compact: compact,
       viewModel: viewModel,
       callbacks: callbacks,
+      contentListenable: contentListenable,
+      viewModelBuilder: viewModelBuilder,
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        SongBookLeftColumn(
-          controller: controller,
-          searchController: searchController,
-          route: viewModel.navigation.route,
-          songBookMode: viewModel.navigation.songBookMode,
-          selectedArtist: viewModel.navigation.selectedArtist,
-          compact: compact,
-          showLetterKeyboard: showLetterKeyboard,
-          onAppendSearchToken: callbacks.library.onAppendSearchToken,
-          onRemoveSearchCharacter: callbacks.library.onRemoveSearchCharacter,
-          onClearSearch: callbacks.library.onClearSearch,
+        RepaintBoundary(
+          child: SongBookLeftColumn(
+            controller: controller,
+            searchController: searchController,
+            route: viewModel.navigation.route,
+            songBookMode: viewModel.navigation.songBookMode,
+            selectedArtist: viewModel.navigation.selectedArtist,
+            compact: compact,
+            showLetterKeyboard: showLetterKeyboard,
+            onAppendSearchToken: callbacks.library.onAppendSearchToken,
+            onRemoveSearchCharacter: callbacks.library.onRemoveSearchCharacter,
+            onClearSearch: callbacks.library.onClearSearch,
+          ),
         ),
         SizedBox(height: sectionGap),
         if (compact) rightColumn else Expanded(child: rightColumn),

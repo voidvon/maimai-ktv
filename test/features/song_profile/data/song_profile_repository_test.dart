@@ -190,6 +190,79 @@ void main() {
     expect(countingDatabase.frequentSnapshotQueryCount, 2);
   });
 
+  test(
+    'loadFavoriteSongIds caches favorites in memory, reflects toggleFavorite, and resets on close',
+    () async {
+      final Song fav1 = _song('fav-1', title: 'Fav 1');
+      final Song fav2 = _song('fav-2', title: 'Fav 2');
+      final Song nonFav = _song('non-fav', title: 'Non Fav');
+      await _insertProfile(database, fav1, isFavorite: true, updatedAt: 100);
+      await _insertProfile(database, fav2, isFavorite: true, updatedAt: 200);
+      await _insertProfile(database, nonFav, updatedAt: 300);
+
+      final List<Set<String>> concurrentResults = await Future.wait(
+        <Future<Set<String>>>[
+          repository.loadFavoriteSongIds(<String>['fav-1', 'non-fav']),
+          repository.loadFavoriteSongIds(<String>['fav-2', 'missing']),
+        ],
+      );
+      expect(concurrentResults[0], <String>{'fav-1'});
+      expect(concurrentResults[1], <String>{'fav-2'});
+      expect(countingDatabase.favoriteIdsRawQueryCount, 1);
+
+      // Mutating the returned set must not affect the internal cache.
+      concurrentResults[0].add('non-fav');
+      expect(
+        await repository.loadFavoriteSongIds(<String>['fav-1', 'non-fav']),
+        <String>{'fav-1'},
+      );
+      expect(countingDatabase.favoriteIdsRawQueryCount, 1);
+
+      expect(await repository.toggleFavorite(song: nonFav), isTrue);
+      expect(await repository.toggleFavorite(song: fav1), isFalse);
+      expect(
+        await repository.loadFavoriteSongIds(<String>[
+          'fav-1',
+          'fav-2',
+          'non-fav',
+        ]),
+        <String>{'fav-2', 'non-fav'},
+      );
+      expect(countingDatabase.favoriteIdsRawQueryCount, 1);
+
+      final Database reopenedDb = await databaseFactoryFfi.openDatabase(
+        inMemoryDatabasePath,
+        options: OpenDatabaseOptions(singleInstance: false),
+      );
+      addTearDown(reopenedDb.close);
+      await _createSchema(reopenedDb);
+      await _insertProfile(reopenedDb, fav1, isFavorite: true, updatedAt: 400);
+      final _CountingDatabase reopenedCountingDb = _CountingDatabase(
+        reopenedDb,
+      );
+      final _ReopenableSongProfileDatabase reopenable =
+          _ReopenableSongProfileDatabase(<Database>[
+            countingDatabase,
+            reopenedCountingDb,
+          ]);
+      final SongProfileRepository closingRepo = SongProfileRepository(
+        database: reopenable,
+      );
+      addTearDown(closingRepo.close);
+
+      expect(await closingRepo.loadFavoriteSongIds(<String>['fav-2']), <String>{
+        'fav-2',
+      });
+      expect(countingDatabase.favoriteIdsRawQueryCount, 2);
+      await closingRepo.close();
+      expect(
+        await closingRepo.loadFavoriteSongIds(<String>['fav-1', 'fav-2']),
+        <String>{'fav-1'},
+      );
+      expect(reopenedCountingDb.favoriteIdsRawQueryCount, 1);
+    },
+  );
+
   group('error visibility', () {
     late List<String> loggedMessages;
     late DebugPrintCallback originalDebugPrint;
@@ -368,12 +441,31 @@ class _TestSongProfileDatabase extends SongProfileDatabase {
   Future<void> close() => _testDatabase.close();
 }
 
+class _ReopenableSongProfileDatabase extends SongProfileDatabase {
+  _ReopenableSongProfileDatabase(this._databases);
+
+  final List<Database> _databases;
+  int _index = 0;
+
+  @override
+  Future<Database> get database => Future<Database>.value(_databases[_index]);
+
+  @override
+  Future<void> close() async {
+    await _databases[_index].close();
+    if (_index + 1 < _databases.length) {
+      _index += 1;
+    }
+  }
+}
+
 class _CountingDatabase implements Database {
   _CountingDatabase(this._delegate);
 
   final Database _delegate;
   int favoriteSnapshotQueryCount = 0;
   int frequentSnapshotQueryCount = 0;
+  int favoriteIdsRawQueryCount = 0;
 
   @override
   Database get database => this;
@@ -420,6 +512,18 @@ class _CountingDatabase implements Database {
       limit: limit,
       offset: offset,
     );
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> rawQuery(
+    String sql, [
+    List<Object?>? arguments,
+  ]) {
+    if (sql.contains(SongProfileDatabase.tableName) &&
+        sql.contains('${SongProfileDatabase.columnIsFavorite} = 1')) {
+      favoriteIdsRawQueryCount += 1;
+    }
+    return _delegate.rawQuery(sql, arguments);
   }
 
   @override

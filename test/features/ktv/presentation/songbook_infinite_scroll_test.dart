@@ -401,7 +401,21 @@ void main() {
                 widget is Material && widget.type == MaterialType.transparency,
           ),
         ),
-        findsOneWidget,
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(SongTile),
+          matching: find.byType(DefaultTextStyle),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(SongTile),
+          matching: find.byType(IconTheme),
+        ),
+        findsNothing,
       );
       expect(
         find.descendant(

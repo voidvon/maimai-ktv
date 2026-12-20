@@ -85,7 +85,7 @@ void main() {
   );
 
   testWidgets(
-    'Android non-fullscreen preview skips ClipRRect and uses RepaintBoundary',
+    'Android non-fullscreen preview clips with ClipRRect, skips Material wrapper, and uses RepaintBoundary',
     (WidgetTester tester) async {
       final controller = FakePlayerController();
       addTearDown(controller.dispose);
@@ -129,6 +129,13 @@ void main() {
         find.descendant(
           of: find.byType(PreviewViewportHost),
           matching: find.byType(ClipRRect),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(PreviewViewportHost),
+          matching: find.byType(Material),
         ),
         findsNothing,
       );

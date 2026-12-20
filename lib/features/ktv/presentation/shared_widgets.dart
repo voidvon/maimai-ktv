@@ -357,9 +357,7 @@ class _PreviewViewportHostState extends State<PreviewViewportHost> {
         : const BorderRadius.all(Radius.circular(14));
     final bool isWindows =
         !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
-    final bool isAndroid =
-        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-    final bool shouldClipPreview = !widget.isFullscreen && !isAndroid;
+    final bool shouldClipPreview = !widget.isFullscreen;
     // Native Windows video is above Flutter's scene. Keep controls outside its
     // HWND bounds, including while fullscreen controls are temporarily hidden.
     final EdgeInsets videoInsets = isWindows
@@ -382,18 +380,15 @@ class _PreviewViewportHostState extends State<PreviewViewportHost> {
         ),
         if (!widget.isFullscreen) ...<Widget>[
           Positioned.fill(
-            child: Material(
-              color: Colors.transparent,
-              child: GestureDetector(
-                key: const ValueKey<String>('preview-tap-target'),
-                behavior: HitTestBehavior.opaque,
-                onTap: _handlePreviewTap,
-                onHorizontalDragStart: _handleScrubStart,
-                onHorizontalDragUpdate: _handleScrubUpdate,
-                onHorizontalDragEnd: (_) => _handleScrubComplete(),
-                onHorizontalDragCancel: _handleScrubCancel,
-                child: const SizedBox.expand(),
-              ),
+            child: GestureDetector(
+              key: const ValueKey<String>('preview-tap-target'),
+              behavior: HitTestBehavior.opaque,
+              onTap: _handlePreviewTap,
+              onHorizontalDragStart: _handleScrubStart,
+              onHorizontalDragUpdate: _handleScrubUpdate,
+              onHorizontalDragEnd: (_) => _handleScrubComplete(),
+              onHorizontalDragCancel: _handleScrubCancel,
+              child: const SizedBox.expand(),
             ),
           ),
           Positioned(

@@ -226,6 +226,126 @@ void main() {
       expect(identical(artistState.libraryPageArtists, initialArtists), isTrue);
     },
   );
+
+  test(
+    'incremental append preserves previous snapshot lengths, deduplicates, and resets on reload',
+    () async {
+      final Song s0 = buildRemoteSong(
+        title: 'Song 0',
+        artist: 'Artist 0',
+        sourceId: 'webdav',
+        sourceSongId: 's-0',
+      );
+      final Song s1 = buildRemoteSong(
+        title: 'Song 1',
+        artist: 'Artist 1',
+        sourceId: 'webdav',
+        sourceSongId: 's-1',
+      );
+      final Song s2 = buildRemoteSong(
+        title: 'Song 2',
+        artist: 'Artist 2',
+        sourceId: 'webdav',
+        sourceSongId: 's-2',
+      );
+      final Song s3 = buildRemoteSong(
+        title: 'Song 3',
+        artist: 'Artist 3',
+        sourceId: 'webdav',
+        sourceSongId: 's-3',
+      );
+      final Song s4 = buildRemoteSong(
+        title: 'Song 4',
+        artist: 'Artist 4',
+        sourceId: 'webdav',
+        sourceSongId: 's-4',
+      );
+      final _ControlledLibraryRepository repo = _ControlledLibraryRepository(
+        pages: <int, List<Song>>{
+          0: <Song>[s0, s1],
+          1: <Song>[s1, s2],
+          2: <Song>[s3],
+        },
+      );
+      final _MutableFavoriteProfileRepository profiles =
+          _MutableFavoriteProfileRepository(<String>{s0.songId, s3.songId});
+      KtvState state = const KtvState(
+        route: KtvRoute.songBook,
+        songBookMode: SongBookMode.songs,
+        library: LibraryState(scope: LibraryScope.aggregated, pageSize: 2),
+      );
+      final LibrarySession session = LibrarySession(
+        directoryRepository: createTestMediaLibraryRepository(
+          hasConfiguredAggregatedSources: true,
+        ),
+        libraryRepository: repo,
+        songProfileRepository: profiles,
+        readState: () => state,
+        writeState: (KtvState nextState) => state = nextState,
+        allLanguagesLabel: '全部',
+      );
+      addTearDown(session.dispose);
+
+      // Page 0 (non-append).
+      final Future<void> p0 = session.reloadLibraryPage(
+        pageIndex: 0,
+        pageSize: 2,
+      );
+      repo.completePage(0, totalCount: 5);
+      await p0;
+      final List<Song> snap0 = state.libraryPageSongs;
+      final Set<String> fav0 = state.libraryFavoriteSongIds;
+      expect(snap0, <Song>[s0, s1]);
+      expect(fav0, <String>{s0.songId});
+
+      // Page 1 (append with duplicate s1 and no new favorites).
+      final Future<void> p1 = session.loadNextLibraryPage();
+      repo.completePage(1, totalCount: 5);
+      await p1;
+      final List<Song> snap1 = state.libraryPageSongs;
+      expect(snap1, <Song>[s0, s1, s2]);
+      expect(snap0, hasLength(2));
+      expect(() => snap0[2], throwsRangeError);
+      expect(() => snap0.add(s3), throwsUnsupportedError);
+      expect(identical(state.libraryFavoriteSongIds, fav0), isTrue);
+
+      // Page 2 (append with new favorite s3).
+      final Future<void> p2 = session.loadNextLibraryPage();
+      repo.completePage(2, totalCount: 5);
+      await p2;
+      final List<Song> snap2 = state.libraryPageSongs;
+      expect(snap2, <Song>[s0, s1, s2, s3]);
+      expect(snap0, hasLength(2));
+      expect(snap1, hasLength(3));
+      expect(fav0, <String>{s0.songId});
+      expect(state.libraryFavoriteSongIds, <String>{s0.songId, s3.songId});
+
+      // Non-append reload resets cleanly without disturbing prior snapshots.
+      repo.pages[0] = <Song>[s4];
+      final Future<void> reload = session.reloadLibraryPage(
+        pageIndex: 0,
+        pageSize: 2,
+      );
+      repo.completePage(0, totalCount: 1);
+      await reload;
+      expect(state.libraryPageSongs, <Song>[s4]);
+      expect(snap0, <Song>[s0, s1]);
+      expect(snap1, <Song>[s0, s1, s2]);
+      expect(snap2, <Song>[s0, s1, s2, s3]);
+
+      // External replacement with same length resyncs cleanly on append.
+      state = state.copyWith(
+        libraryPageSongs: <Song>[s2],
+        libraryTotalCount: 2,
+        libraryPageSize: 1,
+      );
+      repo.pages[1] = <Song>[s3];
+      final Future<void> resyncAppend = session.loadNextLibraryPage();
+      repo.completePage(1, totalCount: 2);
+      await resyncAppend;
+      expect(state.libraryPageSongs, <Song>[s2, s3]);
+    },
+  );
 }
 
 class _ControlledLibraryRepository extends FakeAggregatedLibraryRepository {
@@ -304,5 +424,16 @@ class _EmptySongProfileRepository extends SongProfileRepository {
   @override
   Future<Set<String>> loadFavoriteSongIds(Iterable<String> songIds) async {
     return const <String>{};
+  }
+}
+
+class _MutableFavoriteProfileRepository extends SongProfileRepository {
+  _MutableFavoriteProfileRepository(this._favoriteIds);
+
+  final Set<String> _favoriteIds;
+
+  @override
+  Future<Set<String>> loadFavoriteSongIds(Iterable<String> songIds) async {
+    return songIds.where(_favoriteIds.contains).toSet();
   }
 }

@@ -1,28 +1,26 @@
 package com.ktv.player.ktv2
 
+import android.app.Activity
 import android.content.Context
-import android.graphics.PixelFormat
+import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Log
-import android.view.SurfaceView
-import android.view.View
+import android.view.Surface
+import android.view.WindowManager
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
-import io.flutter.plugin.common.StandardMessageCodec
-import io.flutter.plugin.platform.PlatformView
-import io.flutter.plugin.platform.PlatformViewFactory
-import io.flutter.plugin.platform.PlatformViewRegistry
+import io.flutter.view.TextureRegistry
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.interfaces.IMedia
-import org.videolan.libvlc.util.VLCVideoLayout
+import org.videolan.libvlc.interfaces.IVLCVout
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -32,11 +30,12 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 
 class NativeKtvPlayerHost(
     context: Context,
     messenger: BinaryMessenger,
-    platformViewRegistry: PlatformViewRegistry,
+    private val textureRegistry: TextureRegistry,
 ) : MethodChannel.MethodCallHandler, EventChannel.StreamHandler, MediaPlayer.EventListener {
     private companion object {
         const val tag = "KtvNative"
@@ -54,6 +53,9 @@ class NativeKtvPlayerHost(
         const val pitchReapplyDelayMs = 120L
         const val maxPitchReapplyAttempts = 12
         const val positionUpdateIntervalMs = 300L
+        const val defaultSurfaceWidth = 1280
+        const val defaultSurfaceHeight = 720
+        const val maxSurfaceDimension = 1920
         const val pickedMediaCacheDirName = "picked_media"
         const val maxPickedMediaCacheBytes = 2L * 1024L * 1024L * 1024L
         const val maxPickedMediaCacheFiles = 12
@@ -130,7 +132,15 @@ class NativeKtvPlayerHost(
     private var libVlcInstance: LibVLC? = null
     private var mediaPlayer: MediaPlayer? = null
     private var eventSink: EventChannel.EventSink? = null
-    private var videoLayout: VLCVideoLayout? = null
+    private var currentActivity: Activity? = null
+    private var surfaceProducer: TextureRegistry.SurfaceProducer? = null
+    private var textureId: Long? = null
+    private var surfaceAvailable = false
+    private var attachedSurface: Surface? = null
+    private var surfaceWidth = defaultSurfaceWidth
+    private var surfaceHeight = defaultSurfaceHeight
+    private var videoWidth = 0
+    private var videoHeight = 0
     private var currentMediaPath: String? = null
     @Volatile
     private var currentPlaybackPath: String? = null
@@ -156,11 +166,8 @@ class NativeKtvPlayerHost(
     private var pendingAudioOutputSwitchUnmuteRunnable: Runnable? = null
     private var pendingPitchShiftReapplyRunnable: Runnable? = null
     private var pendingPlaybackRequest: PendingPlaybackRequest? = null
-    private var pendingAttachStateListener: View.OnAttachStateChangeListener? = null
-    private var pendingLayoutChangeListener: View.OnLayoutChangeListener? = null
-    private var lastAttachedLayoutWidth = 0
-    private var lastAttachedLayoutHeight = 0
     private var keepScreenOnRequested = false
+    private var keepScreenOnApplied = false
     private var singleTrackNativeChannelRoutingAvailable: Boolean? =
         if (libVlcBridgeLoaded) {
             null
@@ -181,13 +188,101 @@ class NativeKtvPlayerHost(
             }
         }
 
+    private val surfaceProducerCallback =
+        object : TextureRegistry.SurfaceProducer.Callback {
+            override fun onSurfaceAvailable() {
+                handleSurfaceAvailable("surface:available")
+            }
+
+            @Suppress("OVERRIDE_DEPRECATION")
+            override fun onSurfaceCreated() {
+                handleSurfaceAvailable("surface:created")
+            }
+
+            override fun onSurfaceCleanup() {
+                handleSurfaceUnavailable("surface:cleanup")
+            }
+
+            @Suppress("OVERRIDE_DEPRECATION")
+            override fun onSurfaceDestroyed() {
+                handleSurfaceUnavailable("surface:destroyed")
+            }
+        }
+
+    private val videoLayoutListener =
+        IVLCVout.OnNewVideoLayoutListener {
+                vlcVout,
+                width,
+                height,
+                visibleWidth,
+                visibleHeight,
+                sarNum,
+                sarDen,
+            ->
+            mainHandler.post {
+                if (isDisposed || width <= 0 || height <= 0) {
+                    return@post
+                }
+                val activePlayer = playerOrNull ?: return@post
+                if (activePlayer.getVLCVout() !== vlcVout) {
+                    return@post
+                }
+                val rawWidth = if (visibleWidth > 0) visibleWidth else width
+                val rawHeight = if (visibleHeight > 0) visibleHeight else height
+                if (rawWidth <= 0 || rawHeight <= 0) {
+                    return@post
+                }
+                val targetWidth: Int
+                val targetHeight: Int
+                if (sarNum > 0 && sarDen > 0 && sarNum != sarDen) {
+                    if (sarNum > sarDen) {
+                        targetWidth =
+                            (rawWidth.toDouble() * sarNum.toDouble() / sarDen.toDouble())
+                                .roundToInt()
+                                .coerceAtLeast(1)
+                        targetHeight = rawHeight
+                    } else {
+                        targetWidth = rawWidth
+                        targetHeight =
+                            (rawHeight.toDouble() * sarDen.toDouble() / sarNum.toDouble())
+                                .roundToInt()
+                                .coerceAtLeast(1)
+                    }
+                } else {
+                    targetWidth = rawWidth
+                    targetHeight = rawHeight
+                }
+                val dimensionsChanged = targetWidth != videoWidth || targetHeight != videoHeight
+                val (clampedSurfaceWidth, clampedSurfaceHeight) =
+                    clampSurfaceDimensions(targetWidth, targetHeight)
+                val surfaceSizeChanged =
+                    clampedSurfaceWidth != surfaceWidth || clampedSurfaceHeight != surfaceHeight
+                videoWidth = targetWidth
+                videoHeight = targetHeight
+                if (surfaceSizeChanged) {
+                    attachVoutIfReady(
+                        reason = "onNewVideoLayout:${clampedSurfaceWidth}x$clampedSurfaceHeight",
+                    )
+                } else if (dimensionsChanged) {
+                    activePlayer.getVLCVout().setWindowSize(
+                        clampedSurfaceWidth,
+                        clampedSurfaceHeight,
+                    )
+                }
+                if (dimensionsChanged || surfaceSizeChanged) {
+                    Log.i(
+                        tag,
+                        "onNewVideoLayout buffer=${width}x$height visible=${visibleWidth}x$visibleHeight sar=$sarNum/$sarDen target=${targetWidth}x$targetHeight surface=${clampedSurfaceWidth}x$clampedSurfaceHeight",
+                    )
+                    pushSnapshot()
+                }
+            }
+        }
+
     init {
         methodChannel.setMethodCallHandler(this)
         eventChannel.setStreamHandler(this)
-        platformViewRegistry.registerViewFactory(
-            "ktv/native_video_view",
-            NativeKtvVideoViewFactory(this),
-        )
+        initializeSurfaceProducer()
     }
 
     private val libVlc: LibVLC
@@ -333,20 +428,20 @@ class NativeKtvPlayerHost(
                     updateSelectedAudioTrackInfo()
                     applyRequestedAudioOutputModeIfPending()
                     reapplyPitchShiftAfterAudioOutputChange("event:Playing")
-                    videoLayout?.let { attachPlayerViews(it, reason = "event:Playing") }
+                    attachVoutIfReady(reason = "event:Playing")
                 }
                 MediaPlayer.Event.Paused -> {
-                    keepScreenOnRequested = false
+                    setKeepScreenOnRequested(false)
                     stopPositionUpdates()
                     updateSelectedAudioTrackInfo()
                 }
                 MediaPlayer.Event.Stopped -> {
-                    keepScreenOnRequested = false
+                    setKeepScreenOnRequested(false)
                     stopPositionUpdates()
                     playbackCompleted = currentPlaybackPath != null && isNearMediaEnd
                 }
                 MediaPlayer.Event.EndReached -> {
-                    keepScreenOnRequested = false
+                    setKeepScreenOnRequested(false)
                     stopPositionUpdates()
                     if (currentPlaybackPath != null) {
                         playbackCompleted = true
@@ -354,7 +449,7 @@ class NativeKtvPlayerHost(
                     }
                 }
                 MediaPlayer.Event.EncounteredError -> {
-                    keepScreenOnRequested = false
+                    setKeepScreenOnRequested(false)
                     stopPositionUpdates()
                     playbackError = "Android libVLC 无法识别当前文件。"
                 }
@@ -368,7 +463,7 @@ class NativeKtvPlayerHost(
                 }
                 MediaPlayer.Event.Vout -> {
                     lastKnownVoutCount = voutCount
-                    videoLayout?.let { attachPlayerViews(it, reason = "event:Vout") }
+                    attachVoutIfReady(reason = "event:Vout")
                 }
                 MediaPlayer.Event.ESAdded,
                 MediaPlayer.Event.ESDeleted,
@@ -402,10 +497,30 @@ class NativeKtvPlayerHost(
                     "event type=${eventName(eventType)} time=$timeChanged length=$lengthChanged vout=$voutCount error=$playbackError playbackPath=$currentPlaybackPath",
                 )
             }
-            syncKeepScreenOnState()
             if (shouldPushFullSnapshot) {
                 pushSnapshot()
             }
+        }
+    }
+
+    fun attachActivity(activity: Activity) {
+        runOnMainThread {
+            if (isDisposed) {
+                return@runOnMainThread
+            }
+            val previous = currentActivity
+            if (previous !== activity && previous != null && keepScreenOnApplied) {
+                previous.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                keepScreenOnApplied = false
+            }
+            currentActivity = activity
+            syncKeepScreenOnState(force = true)
+        }
+    }
+
+    fun detachActivity() {
+        runOnMainThread {
+            applyDetachActivity()
         }
     }
 
@@ -417,12 +532,12 @@ class NativeKtvPlayerHost(
         stopPositionUpdates()
         eventChannel.setStreamHandler(null)
         methodChannel.setMethodCallHandler(null)
-        clearPendingAttachStateListener()
-        clearPendingLayoutChangeListener()
-        keepScreenOnRequested = false
-        videoLayout?.let { applyKeepScreenOnState(it, false) }
+        runOnMainThread {
+            keepScreenOnRequested = false
+            applyDetachActivity()
+        }
         releasePlaybackBackend()
-        videoLayout = null
+        releaseSurfaceProducer()
     }
 
     private fun startPositionUpdates() {
@@ -456,11 +571,7 @@ class NativeKtvPlayerHost(
         restoreVolumeAfterAudioOutputSwitchMasking()
         val player = playerOrNull
         player?.setEventListener(null)
-        if (player?.getVLCVout()?.areViewsAttached() == true) {
-            player.detachViews()
-        }
-        lastAttachedLayoutWidth = 0
-        lastAttachedLayoutHeight = 0
+        detachVout(player)
         player?.stop()
         player?.release()
         mediaPlayer = null
@@ -468,169 +579,182 @@ class NativeKtvPlayerHost(
         libVlcInstance = null
     }
 
-    private fun createVideoLayout(context: Context): VLCVideoLayout {
-        return VLCVideoLayout(context).also(::attachVideoLayout)
+    private fun initializeSurfaceProducer() {
+        val producer = textureRegistry.createSurfaceProducer()
+        producer.setSize(defaultSurfaceWidth, defaultSurfaceHeight)
+        producer.setCallback(surfaceProducerCallback)
+        surfaceProducer = producer
+        textureId = producer.id()
+        surfaceWidth = defaultSurfaceWidth
+        surfaceHeight = defaultSurfaceHeight
+        surfaceAvailable = true
     }
 
-    private fun detachVideoLayout(layout: VLCVideoLayout) {
-        if (videoLayout !== layout) {
-            return
-        }
-        clearPendingAttachStateListener()
-        clearPendingLayoutChangeListener()
-        applyKeepScreenOnState(layout, false)
-        val player = playerOrNull
-        if (player?.getVLCVout()?.areViewsAttached() == true) {
-            player.detachViews()
-        }
-        lastAttachedLayoutWidth = 0
-        lastAttachedLayoutHeight = 0
-        videoLayout = null
-        pushSnapshot()
+    private fun releaseSurfaceProducer() {
+        val producer = surfaceProducer ?: return
+        surfaceProducer = null
+        textureId = null
+        surfaceAvailable = false
+        attachedSurface = null
+        producer.setCallback(null)
+        producer.release()
     }
 
-    private fun attachVideoLayout(layout: VLCVideoLayout) {
-        clearPendingAttachStateListener()
-        clearPendingLayoutChangeListener()
-        val player = playerOrNull
-        if (player?.getVLCVout()?.areViewsAttached() == true) {
-            player.detachViews()
+    private fun detachVout(targetPlayer: MediaPlayer? = playerOrNull) {
+        val vout = targetPlayer?.getVLCVout()
+        if (vout != null && vout.areViewsAttached()) {
+            vout.detachViews()
         }
-        lastAttachedLayoutWidth = 0
-        lastAttachedLayoutHeight = 0
-        videoLayout = layout
-        syncKeepScreenOnState()
-        installLayoutChangeListener(layout)
-        if (layout.isAttachedToWindow) {
-            attachPlayerViews(layout, reason = "layout:attached")
-        } else {
-            val listener =
-                object : View.OnAttachStateChangeListener {
-                    override fun onViewAttachedToWindow(view: View) {
-                        layout.removeOnAttachStateChangeListener(this)
-                        if (pendingAttachStateListener === this) {
-                            pendingAttachStateListener = null
-                        }
-                        attachPlayerViews(layout, reason = "layout:onAttachedToWindow")
-                    }
-
-                    override fun onViewDetachedFromWindow(view: View) = Unit
-                }
-            pendingAttachStateListener = listener
-            layout.addOnAttachStateChangeListener(listener)
+        if (targetPlayer == null || targetPlayer === playerOrNull) {
+            attachedSurface = null
         }
-        pushSnapshot()
     }
 
-    private fun installLayoutChangeListener(layout: VLCVideoLayout) {
-        val listener =
-            View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-                val width = right - left
-                val height = bottom - top
-                val oldWidth = oldRight - oldLeft
-                val oldHeight = oldBottom - oldTop
-                if (width <= 0 || height <= 0) {
-                    return@OnLayoutChangeListener
-                }
-                if (width == oldWidth && height == oldHeight) {
-                    return@OnLayoutChangeListener
-                }
-                attachPlayerViews(
-                    layout,
-                    reason = "layout:${oldWidth}x${oldHeight}->${width}x${height}",
-                    forceReattach = false,
-                )
+    private fun handleSurfaceUnavailable(reason: String) {
+        runOnMainThread {
+            if (!surfaceAvailable && attachedSurface == null) {
+                return@runOnMainThread
             }
-        pendingLayoutChangeListener = listener
-        layout.addOnLayoutChangeListener(listener)
+            surfaceAvailable = false
+            detachVout()
+            Log.i(tag, "surface unavailable reason=$reason")
+        }
     }
 
-    private fun attachPlayerViews(
-        layout: VLCVideoLayout,
+    private fun handleSurfaceAvailable(reason: String) {
+        runOnMainThread {
+            if (isDisposed) {
+                return@runOnMainThread
+            }
+            val wasAvailable = surfaceAvailable
+            surfaceAvailable = true
+            if (wasAvailable && attachedSurface != null) {
+                return@runOnMainThread
+            }
+            Log.i(tag, "surface available reason=$reason")
+            if (playerOrNull != null && currentPlaybackPath != null) {
+                attachVoutIfReady(reason = reason, forceReattach = true)
+                pushSnapshot()
+            }
+        }
+    }
+
+    private fun attachVoutIfReady(
         reason: String,
         forceReattach: Boolean = false,
     ) {
-        if (videoLayout !== layout || !layout.isAttachedToWindow) {
+        if (isDisposed) {
             return
         }
+        val producer = surfaceProducer ?: return
+        if (!surfaceAvailable) {
+            Log.i(tag, "attachVout skipped reason=$reason surfaceAvailable=false")
+            return
+        }
+        val activePlayer = playerOrNull ?: return
+        try {
+            val (targetWidth, targetHeight) =
+                if (videoWidth > 0 && videoHeight > 0) {
+                    clampSurfaceDimensions(videoWidth, videoHeight)
+                } else {
+                    surfaceWidth.coerceAtLeast(1) to surfaceHeight.coerceAtLeast(1)
+                }
+            val sizeChanged = targetWidth != surfaceWidth || targetHeight != surfaceHeight
+            if (sizeChanged) {
+                producer.setSize(targetWidth, targetHeight)
+                surfaceWidth = targetWidth
+                surfaceHeight = targetHeight
+            }
 
-        mainHandler.post {
-            try {
-                if (videoLayout !== layout || !layout.isAttachedToWindow) {
-                    return@post
+            val vout = activePlayer.getVLCVout()
+            val surface = producer.surface
+            if (!surface.isValid) {
+                Log.w(tag, "attachVout skipped reason=$reason surface invalid")
+                return
+            }
+
+            val needsAttach =
+                forceReattach ||
+                    !vout.areViewsAttached() ||
+                    attachedSurface !== surface
+            if (needsAttach) {
+                if (vout.areViewsAttached()) {
+                    vout.detachViews()
                 }
-                val width = layout.width
-                val height = layout.height
-                if (width <= 0 || height <= 0) {
-                    Log.i(
-                        tag,
-                        "attachPlayerViews skipped reason=$reason width=$width height=$height attached=${layout.isAttachedToWindow}",
-                    )
-                    return@post
-                }
-                val player = player
-                val vout = player.getVLCVout()
-                if (forceReattach && vout.areViewsAttached()) {
-                    player.detachViews()
-                }
-                if (!vout.areViewsAttached()) {
-                    player.attachViews(layout, null, false, true)
-                }
-                configureVideoSurfaceOverlay(layout)
-                applyDefaultVideoScale(player)
-                vout.setWindowSize(width, height)
-                player.updateVideoSurfaces()
-                lastAttachedLayoutWidth = width
-                lastAttachedLayoutHeight = height
+                vout.setVideoSurface(surface, null)
+                vout.attachViews(videoLayoutListener)
+                attachedSurface = surface
+                applyDefaultVideoScale(activePlayer)
+            }
+            if (needsAttach || sizeChanged) {
+                vout.setWindowSize(targetWidth, targetHeight)
                 Log.i(
                     tag,
-                    "attachPlayerViews reason=$reason width=$width height=$height forceReattach=$forceReattach viewsAttached=${vout.areViewsAttached()}",
+                    "attachVout reason=$reason size=${targetWidth}x$targetHeight forceReattach=$forceReattach viewsAttached=${vout.areViewsAttached()}",
                 )
-                flushPendingPlaybackRequestIfPossible()
-                pushSnapshot()
-            } catch (error: Throwable) {
-                handlePlaybackFailure(error, "Android libVLC 视图初始化失败。")
             }
+        } catch (error: Throwable) {
+            handlePlaybackFailure(error, "Android libVLC 纹理输出初始化失败。")
         }
     }
 
-    private fun clearPendingAttachStateListener() {
-        pendingAttachStateListener?.let { listener ->
-            videoLayout?.removeOnAttachStateChangeListener(listener)
-            pendingAttachStateListener = null
+    private fun applyDetachActivity() {
+        val activity = currentActivity ?: return
+        if (keepScreenOnApplied) {
+            activity.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            keepScreenOnApplied = false
         }
-    }
-
-    private fun clearPendingLayoutChangeListener() {
-        pendingLayoutChangeListener?.let { listener ->
-            videoLayout?.removeOnLayoutChangeListener(listener)
-            pendingLayoutChangeListener = null
-        }
+        currentActivity = null
     }
 
     private fun setKeepScreenOnRequested(keepScreenOn: Boolean) {
+        if (keepScreenOnRequested == keepScreenOn) {
+            return
+        }
         keepScreenOnRequested = keepScreenOn
         syncKeepScreenOnState()
     }
 
-    private fun syncKeepScreenOnState() {
-        videoLayout?.let { applyKeepScreenOnState(it, keepScreenOnRequested) }
+    private fun syncKeepScreenOnState(force: Boolean = false) {
+        val activity = currentActivity
+        if (activity == null) {
+            keepScreenOnApplied = false
+            return
+        }
+        val shouldApply = keepScreenOnRequested && !isDisposed
+        if (!force && keepScreenOnApplied == shouldApply) {
+            return
+        }
+        val window = activity.window ?: return
+        if (shouldApply) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        keepScreenOnApplied = shouldApply
     }
 
-    private fun applyKeepScreenOnState(
-        layout: VLCVideoLayout,
-        keepScreenOn: Boolean = keepScreenOnRequested,
-    ) {
-        layout.keepScreenOn = keepScreenOn
-        layout.findViewById<SurfaceView?>(org.videolan.R.id.surface_video)?.keepScreenOn =
-            keepScreenOn
+    private fun runOnMainThread(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            mainHandler.post(action)
+        }
     }
 
-    private fun configureVideoSurfaceOverlay(layout: VLCVideoLayout) {
-        val surfaceView = layout.findViewById<SurfaceView?>(org.videolan.R.id.surface_video) ?: return
-        surfaceView.setZOrderOnTop(true)
-        surfaceView.holder.setFormat(PixelFormat.TRANSLUCENT)
-        applyKeepScreenOnState(layout)
+    private fun clampSurfaceDimensions(
+        width: Int,
+        height: Int,
+    ): Pair<Int, Int> {
+        val safeWidth = width.coerceAtLeast(1)
+        val safeHeight = height.coerceAtLeast(1)
+        val longestSide = maxOf(safeWidth, safeHeight)
+        if (longestSide <= maxSurfaceDimension) {
+            return safeWidth to safeHeight
+        }
+        val scale = maxSurfaceDimension.toDouble() / longestSide.toDouble()
+        return (safeWidth * scale).roundToInt().coerceAtLeast(1) to
+            (safeHeight * scale).roundToInt().coerceAtLeast(1)
     }
 
     private fun applyDefaultVideoScale(player: MediaPlayer) {
@@ -660,6 +784,8 @@ class NativeKtvPlayerHost(
         lastKnownPositionMs = 0L
         lastKnownDurationMs = 0L
         lastKnownVoutCount = 0
+        videoWidth = 0
+        videoHeight = 0
         hasPendingAudioOutputModeApply = true
         appliedSingleTrackAudioOutputMode = null
         selectedAudioTrackTitle = null
@@ -687,10 +813,9 @@ class NativeKtvPlayerHost(
         cancelPendingPitchShiftReapply()
         restoreVolumeAfterAudioOutputSwitchMasking()
         pendingPlaybackRequest = null
-        keepScreenOnRequested = false
+        setKeepScreenOnRequested(false)
         currentPlaybackPath = null
         playerOrNull?.stop()
-        syncKeepScreenOnState()
 
         pendingOpenGeneration = generation
         pendingOpenResult = result
@@ -816,7 +941,8 @@ class NativeKtvPlayerHost(
         }
 
         currentPlaybackPath = path
-        keepScreenOnRequested = shouldResume
+        setKeepScreenOnRequested(shouldResume)
+        attachVoutIfReady(reason = "openPlaybackMedia")
         activePlayer.play()
         if (pitchShiftSemitones != 0) {
             schedulePitchShiftReapply("openPlaybackMedia")
@@ -830,8 +956,6 @@ class NativeKtvPlayerHost(
         } else {
             startPositionUpdates()
         }
-        syncKeepScreenOnState()
-        videoLayout?.let { attachPlayerViews(it, reason = "openPlaybackMedia") }
         updateSelectedAudioTrackInfo()
         Log.i(
             tag,
@@ -899,7 +1023,7 @@ class NativeKtvPlayerHost(
         cancelPendingPitchShiftReapply()
         restoreVolumeAfterAudioOutputSwitchMasking()
         pendingPlaybackRequest = null
-        keepScreenOnRequested = false
+        setKeepScreenOnRequested(false)
         player.stop()
         playbackCompleted = false
         playbackError = null
@@ -908,10 +1032,11 @@ class NativeKtvPlayerHost(
         lastKnownPositionMs = 0L
         lastKnownDurationMs = 0L
         lastKnownVoutCount = 0
+        videoWidth = 0
+        videoHeight = 0
         appliedSingleTrackAudioOutputMode = null
         selectedAudioTrackTitle = null
         selectedAudioChannelCount = null
-        syncKeepScreenOnState()
     }
 
     private fun snapshot(): Map<String, Any?> {
@@ -931,6 +1056,9 @@ class NativeKtvPlayerHost(
             "playbackError" to playbackError,
             "selectedAudioTrackTitle" to selectedAudioTrackTitle,
             "selectedAudioChannelCount" to selectedAudioChannelCount,
+            "textureId" to textureId,
+            "videoWidth" to videoWidth,
+            "videoHeight" to videoHeight,
         )
     }
 
@@ -1355,8 +1483,11 @@ class NativeKtvPlayerHost(
     }
 
     private fun buildLibVlcOptions(): ArrayList<String> {
+        val isDebuggable =
+            (applicationContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val verbosityOption = if (isDebuggable) "--verbose=2" else "--verbose=0"
         return arrayListOf(
-            "--verbose=2",
+            verbosityOption,
             "--file-caching=$lowLatencyCachingMs",
             "--disc-caching=$lowLatencyCachingMs",
             "--network-caching=$lowLatencyCachingMs",
@@ -1717,25 +1848,6 @@ class NativeKtvPlayerHost(
             MediaPlayer.Event.ESSelected -> "ESSelected"
             MediaPlayer.Event.MediaChanged -> "MediaChanged"
             else -> eventType.toString()
-        }
-    }
-
-    private class NativeKtvVideoViewFactory(
-        private val host: NativeKtvPlayerHost,
-    ) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
-        override fun create(
-            context: Context,
-            viewId: Int,
-            args: Any?,
-        ): PlatformView {
-            val layout = host.createVideoLayout(context)
-            return object : PlatformView {
-                override fun getView(): View = layout
-
-                override fun dispose() {
-                    host.detachVideoLayout(layout)
-                }
-            }
         }
     }
 }

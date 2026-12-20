@@ -64,7 +64,10 @@ class KtvController extends ChangeNotifier {
       maxConcurrentDownloads: maxConcurrentDownloads,
       readPreferredDirectory: () => _state.scanDirectoryPath,
       onTasksChanged: () {
-        if (!_disposed) notifyListeners();
+        if (!_disposed) {
+          notifyListeners();
+          _libraryContentNotifier.emit();
+        }
       },
       onPreferredDirectoryDownloadSaved: (String directory) {
         unawaited(_librarySession.refreshLibraryIndexInBackground(directory));
@@ -135,6 +138,10 @@ class KtvController extends ChangeNotifier {
   final NavigationHistory _navigationHistory = NavigationHistory();
 
   KtvState _state = const KtvState();
+  late String _lastBreadcrumbLabel = _navigationHistory.breadcrumbLabel;
+  final _SignalNotifier _shellLayoutNotifier = _SignalNotifier();
+  final _SignalNotifier _libraryContentNotifier = _SignalNotifier();
+  final _SignalNotifier _filterHeaderNotifier = _SignalNotifier();
   bool _didInitialize = false;
   bool _disposed = false;
   final SerialTaskQueue _playbackOperations = SerialTaskQueue();
@@ -201,6 +208,9 @@ class KtvController extends ChangeNotifier {
   KtvState get state => _state;
   Listenable get downloadProgressListenable =>
       _downloadSession.downloadProgressListenable;
+  Listenable get shellLayoutListenable => _shellLayoutNotifier;
+  Listenable get libraryContentListenable => _libraryContentNotifier;
+  Listenable get filterHeaderListenable => _filterHeaderNotifier;
 
   KtvRoute get route => _state.route;
   SongBookMode get songBookMode => _state.songBookMode;
@@ -272,6 +282,7 @@ class KtvController extends ChangeNotifier {
     if (_disposed) return;
     if (_downloadSession.hasDownloadServices) {
       notifyListeners();
+      _libraryContentNotifier.emit();
     }
     unawaited(_clearExpiredPlaybackCaches());
     unawaited(_librarySession.refreshConfiguredSources());
@@ -685,8 +696,35 @@ class KtvController extends ChangeNotifier {
     if (_disposed || identical(_state, nextState)) {
       return;
     }
+    final KtvState previous = _state;
     _state = nextState;
+    final String nextBreadcrumbLabel = _navigationHistory.breadcrumbLabel;
+    final bool queueChanged =
+        !identical(previous.queuedSongs, nextState.queuedSongs) &&
+        !_sameQueue(previous.queuedSongs, nextState.queuedSongs);
+    final bool shellLayoutChanged =
+        previous.route != nextState.route ||
+        previous.songBookMode != nextState.songBookMode ||
+        previous.libraryScope != nextState.libraryScope ||
+        previous.selectedArtist != nextState.selectedArtist ||
+        previous.searchQuery != nextState.searchQuery ||
+        queueChanged;
+    final bool filterHeaderChanged =
+        previous.route != nextState.route ||
+        previous.songBookMode != nextState.songBookMode ||
+        previous.selectedLanguage != nextState.selectedLanguage ||
+        previous.selectedArtist != nextState.selectedArtist ||
+        _lastBreadcrumbLabel != nextBreadcrumbLabel;
+    _lastBreadcrumbLabel = nextBreadcrumbLabel;
+
     notifyListeners();
+    if (shellLayoutChanged) {
+      _shellLayoutNotifier.emit();
+    }
+    if (filterHeaderChanged) {
+      _filterHeaderNotifier.emit();
+    }
+    _libraryContentNotifier.emit();
   }
 
   Future<void> _recordSongRequested(Song song) async {
@@ -835,6 +873,13 @@ class KtvController extends ChangeNotifier {
     unawaited(_songProfileRepository.close());
     playerController.removeListener(_handlePlayerControllerChanged);
     playerController.dispose();
+    _shellLayoutNotifier.dispose();
+    _libraryContentNotifier.dispose();
+    _filterHeaderNotifier.dispose();
     super.dispose();
   }
+}
+
+class _SignalNotifier extends ChangeNotifier {
+  void emit() => notifyListeners();
 }

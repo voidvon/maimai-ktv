@@ -11,6 +11,9 @@ class NativePlayerSnapshot {
     required this.selectedAudioTrackTitle,
     required this.selectedAudioChannelCount,
     required this.playbackError,
+    this.textureId,
+    this.videoWidth = 0,
+    this.videoHeight = 0,
   });
 
   factory NativePlayerSnapshot.fromMap(Map<Object?, Object?> snapshot) {
@@ -32,6 +35,9 @@ class NativePlayerSnapshot {
       selectedAudioChannelCount: (snapshot['selectedAudioChannelCount'] as num?)
           ?.round(),
       playbackError: snapshot['playbackError'] as String?,
+      textureId: (snapshot['textureId'] as num?)?.toInt(),
+      videoWidth: (snapshot['videoWidth'] as num?)?.round() ?? 0,
+      videoHeight: (snapshot['videoHeight'] as num?)?.round() ?? 0,
     );
   }
 
@@ -46,4 +52,7 @@ class NativePlayerSnapshot {
   final String? selectedAudioTrackTitle;
   final int? selectedAudioChannelCount;
   final String? playbackError;
+  final int? textureId;
+  final int videoWidth;
+  final int videoHeight;
 }

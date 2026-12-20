@@ -21,11 +21,12 @@ class LibraryState {
     this.favoriteSongIds = const <String>{},
     this.totalCount = 0,
     this.pageIndex = 0,
-    this.pageSize = 32,
+    this.pageSize = defaultPageSize,
     this.scanErrorMessage,
     this.loadMoreErrorMessage,
   });
 
+  static const int defaultPageSize = 120;
   static const Object _unset = Object();
 
   final String? scanDirectoryPath;

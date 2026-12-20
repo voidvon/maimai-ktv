@@ -6,6 +6,7 @@ import 'package:ktv2/ktv2.dart';
 import 'package:maimai_ktv/core/models/song.dart';
 import 'package:maimai_ktv/features/ktv/application/download_manager_models.dart';
 import 'package:maimai_ktv/features/ktv/application/ktv_controller.dart';
+import 'package:maimai_ktv/features/ktv/application/ktv_state.dart';
 import 'package:maimai_ktv/features/ktv/application/playable_song_resolver.dart';
 import 'package:maimai_ktv/features/ktv/application/playback_session_store.dart';
 import 'package:maimai_ktv/features/media_library/data/cloud/cloud_playback_cache.dart';
@@ -425,10 +426,12 @@ void main() {
     test(
       'loadMoreLibraryItems appends fixed-size song batches through the last page',
       () async {
+        const int pageSize = LibraryState.defaultPageSize;
+        const int totalSongs = pageSize * 2 + 6;
         final List<Song> songs = List<Song>.generate(
-          70,
+          totalSongs,
           (int index) => buildRemoteSong(
-            title: '歌曲 ${index.toString().padLeft(2, '0')}',
+            title: '歌曲 ${index.toString().padLeft(3, '0')}',
             artist: '歌手 ${index % 5}',
             sourceId: 'baidu_pan',
             sourceSongId: 'song-$index',
@@ -454,27 +457,27 @@ void main() {
         );
         await settleControllerRefresh();
 
-        expect(controller.libraryPageSize, 32);
+        expect(controller.libraryPageSize, LibraryState.defaultPageSize);
         expect(controller.libraryPageIndex, 0);
-        expect(controller.libraryTotalCount, 70);
-        expect(controller.librarySongs, hasLength(32));
+        expect(controller.libraryTotalCount, totalSongs);
+        expect(controller.librarySongs, hasLength(pageSize));
         expect(controller.hasMoreLibraryItems, isTrue);
 
         await controller.loadMoreLibraryItems();
 
         expect(controller.libraryPageIndex, 1);
-        expect(controller.librarySongs, hasLength(64));
+        expect(controller.librarySongs, hasLength(pageSize * 2));
         expect(controller.hasMoreLibraryItems, isTrue);
 
         await controller.loadMoreLibraryItems();
 
         expect(controller.libraryPageIndex, 2);
-        expect(controller.librarySongs, hasLength(70));
+        expect(controller.librarySongs, hasLength(totalSongs));
         expect(controller.hasMoreLibraryItems, isFalse);
         final List<String> loadedSongIds = controller.librarySongs
             .map((Song song) => song.songId)
             .toList(growable: false);
-        expect(loadedSongIds.toSet(), hasLength(70));
+        expect(loadedSongIds.toSet(), hasLength(totalSongs));
 
         await controller.loadMoreLibraryItems();
 
@@ -487,11 +490,13 @@ void main() {
     );
 
     test('loadMoreLibraryItems preserves already loaded artists', () async {
+      const int pageSize = LibraryState.defaultPageSize;
+      const int totalArtists = pageSize + 8;
       final List<Song> songs = List<Song>.generate(
-        40,
+        totalArtists,
         (int index) => buildRemoteSong(
-          title: '代表作 ${index.toString().padLeft(2, '0')}',
-          artist: '歌手 ${index.toString().padLeft(2, '0')}',
+          title: '代表作 ${index.toString().padLeft(3, '0')}',
+          artist: '歌手 ${index.toString().padLeft(3, '0')}',
           sourceId: 'baidu_pan',
           sourceSongId: 'artist-song-$index',
         ),
@@ -519,7 +524,7 @@ void main() {
       final List<String> firstBatch = controller.libraryArtists
           .map((artist) => artist.name)
           .toList(growable: false);
-      expect(firstBatch, hasLength(32));
+      expect(firstBatch, hasLength(LibraryState.defaultPageSize));
       expect(controller.hasMoreLibraryItems, isTrue);
 
       await controller.loadMoreLibraryItems();
@@ -527,9 +532,9 @@ void main() {
       final List<String> allArtists = controller.libraryArtists
           .map((artist) => artist.name)
           .toList(growable: false);
-      expect(allArtists, hasLength(40));
+      expect(allArtists, hasLength(totalArtists));
       expect(allArtists.take(firstBatch.length), orderedEquals(firstBatch));
-      expect(allArtists.toSet(), hasLength(40));
+      expect(allArtists.toSet(), hasLength(totalArtists));
       expect(controller.hasMoreLibraryItems, isFalse);
     });
 
@@ -545,7 +550,10 @@ void main() {
         final _MutableSongProfileRepository profiles =
             _MutableSongProfileRepository(
               favoriteSongIds: <String>[
-                ...List<String>.generate(32, (int index) => 'stale-$index'),
+                ...List<String>.generate(
+                  LibraryState.defaultPageSize,
+                  (int index) => 'stale-$index',
+                ),
                 validSong.songId,
               ],
             );
@@ -581,10 +589,12 @@ void main() {
     test(
       'favorite refresh preserves the loaded prefix after removal',
       () async {
+        const int pageSize = LibraryState.defaultPageSize;
+        const int totalSongs = pageSize * 2 + 6;
         final List<Song> songs = List<Song>.generate(
-          70,
+          totalSongs,
           (int index) => buildRemoteSong(
-            title: '收藏歌曲 ${index.toString().padLeft(2, '0')}',
+            title: '收藏歌曲 ${index.toString().padLeft(3, '0')}',
             artist: '测试歌手',
             sourceId: 'baidu_pan',
             sourceSongId: 'favorite-$index',
@@ -613,18 +623,18 @@ void main() {
         await controller.loadMoreLibraryItems();
 
         expect(controller.libraryPageIndex, 1);
-        expect(controller.librarySongs, hasLength(64));
+        expect(controller.librarySongs, hasLength(pageSize * 2));
 
         final Song removedSong = songs[10];
-        final Song backfilledSong = songs[64];
+        final Song backfilledSong = songs[pageSize * 2];
         await controller.toggleFavorite(removedSong);
 
         expect(controller.libraryPageIndex, 1);
-        expect(controller.libraryPageSize, 32);
-        expect(controller.librarySongs, hasLength(64));
+        expect(controller.libraryPageSize, LibraryState.defaultPageSize);
+        expect(controller.librarySongs, hasLength(pageSize * 2));
         expect(controller.librarySongs, isNot(contains(removedSong)));
         expect(controller.librarySongs, contains(backfilledSong));
-        expect(controller.libraryTotalCount, 69);
+        expect(controller.libraryTotalCount, totalSongs - 1);
         expect(controller.hasMoreLibraryItems, isTrue);
       },
     );

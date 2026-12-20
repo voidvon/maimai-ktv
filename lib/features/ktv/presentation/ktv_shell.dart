@@ -70,7 +70,7 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
       routeResolver: () => _controller.route,
     );
     _searchCoordinator.syncFromQuery(_lastSearchQuery);
-    _controller.addListener(_handleControllerChanged);
+    _controller.shellLayoutListenable.addListener(_handleControllerChanged);
     _previewCoordinator.schedulePreviewViewportSync();
     unawaited(_controller.initialize());
   }
@@ -88,7 +88,7 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    _controller.removeListener(_handleControllerChanged);
+    _controller.shellLayoutListenable.removeListener(_handleControllerChanged);
     unawaited(_previewCoordinator.disposeCoordinator());
     WidgetsBinding.instance.removeObserver(this);
     _searchCoordinator.dispose();
@@ -591,16 +591,18 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
                 previewAnchorKey: _previewCoordinator.previewAnchorKey,
               ),
               const SizedBox(height: 6),
-              SongBookLeftColumn(
-                controller: _controller.playerController,
-                searchController: _searchCoordinator.controller,
-                route: _controller.route,
-                songBookMode: _controller.songBookMode,
-                selectedArtist: _controller.selectedArtist,
-                showLetterKeyboard: true,
-                onAppendSearchToken: _appendSearchToken,
-                onRemoveSearchCharacter: _removeSearchCharacter,
-                onClearSearch: _clearSearch,
+              RepaintBoundary(
+                child: SongBookLeftColumn(
+                  controller: _controller.playerController,
+                  searchController: _searchCoordinator.controller,
+                  route: _controller.route,
+                  songBookMode: _controller.songBookMode,
+                  selectedArtist: _controller.selectedArtist,
+                  showLetterKeyboard: true,
+                  onAppendSearchToken: _appendSearchToken,
+                  onRemoveSearchCharacter: _removeSearchCharacter,
+                  onClearSearch: _clearSearch,
+                ),
               ),
             ],
           ),
@@ -611,15 +613,18 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
             controller: _controller.playerController,
             viewModel: viewModel,
             callbacks: callbacks,
+            contentListenable: _controller.libraryContentListenable,
+            viewModelBuilder: _buildSongBookViewModel,
           ),
         ),
       ],
     );
   }
 
-  Widget _buildCompactRouteLayout() {
-    final SongBookViewModel viewModel = _buildSongBookViewModel();
-    final SongBookCallbacks callbacks = _buildSongBookCallbacks();
+  Widget _buildCompactRouteLayout({
+    required SongBookViewModel? viewModel,
+    required SongBookCallbacks? callbacks,
+  }) {
     final bool isHome = _controller.route == KtvRoute.home;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -654,8 +659,10 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
               controller: _controller.playerController,
               compact: false,
               searchController: _searchCoordinator.controller,
-              viewModel: viewModel,
-              callbacks: callbacks,
+              viewModel: viewModel!,
+              callbacks: callbacks!,
+              contentListenable: _controller.libraryContentListenable,
+              viewModelBuilder: _buildSongBookViewModel,
             ),
           ),
       ],
@@ -666,12 +673,17 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: Listenable.merge(<Listenable>[
-        _controller,
+        _controller.shellLayoutListenable,
         _previewCoordinator,
       ]),
       builder: (BuildContext context, Widget? child) {
-        final SongBookViewModel songBookViewModel = _buildSongBookViewModel();
-        final SongBookCallbacks songBookCallbacks = _buildSongBookCallbacks();
+        final bool isHome = _controller.route == KtvRoute.home;
+        final SongBookViewModel? songBookViewModel = isHome
+            ? null
+            : _buildSongBookViewModel();
+        final SongBookCallbacks? songBookCallbacks = isHome
+            ? null
+            : _buildSongBookCallbacks();
         return PopScope<void>(
           canPop:
               !_previewCoordinator.isPreviewFullscreen &&
@@ -776,12 +788,15 @@ class _KtvShellState extends State<KtvShell> with WidgetsBindingObserver {
                                                   compactWideHomePage,
                                             )
                                           : _buildWideSongBookLayout(
-                                              viewModel: songBookViewModel,
-                                              callbacks: songBookCallbacks,
+                                              viewModel: songBookViewModel!,
+                                              callbacks: songBookCallbacks!,
                                               sidePanelWidth: sidePanelWidth,
                                               columnGap: columnGap,
                                             )
-                                    : _buildCompactRouteLayout(),
+                                    : _buildCompactRouteLayout(
+                                        viewModel: songBookViewModel,
+                                        callbacks: songBookCallbacks,
+                                      ),
                               ),
                             );
                             final bool shouldUseCompactScroll =

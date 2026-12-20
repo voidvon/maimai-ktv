@@ -232,7 +232,7 @@ void main() {
 
       expect(await upgradedStore.loadSelectedDirectory(), '/kept/music/dir');
       final Database db = await upgradedStore.database;
-      expect(await db.getVersion(), 4);
+      expect(await db.getVersion(), 5);
 
       final List<Map<String, Object?>> syncRows = await db.query(
         MediaIndexStore.sourceSyncStatesTable,
@@ -1097,6 +1097,435 @@ void main() {
       );
       expect(p1AfterCloseAndRepair.totalCount, 2);
       expect(p1AfterCloseAndRepair.songs, isEmpty);
+    },
+  );
+
+  test(
+    'SQLite v4 to v5 upgrade preserves data and enables covering-index keyset query plans',
+    () async {
+      final Directory tempDir = await Directory.systemTemp.createTemp(
+        'ktv_v4_upgrade_test_',
+      );
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+      final String dbPath = path.join(tempDir.path, 'ktv_media_index.db');
+      final String song1Id = buildAggregateSongId(
+        title: '重庆森林',
+        artist: 'Abc & abc',
+      );
+      final String song2Id = buildAggregateSongId(
+        title: 'Alpha',
+        artist: 'Zed',
+      );
+
+      final Database v4Db = await databaseFactoryFfi.openDatabase(
+        dbPath,
+        options: OpenDatabaseOptions(
+          version: 4,
+          singleInstance: false,
+          onCreate: (Database db, int version) async {
+            await db.execute('''
+              CREATE TABLE source_song_items (
+                source_type TEXT NOT NULL,
+                source_song_id TEXT NOT NULL,
+                source_root_id TEXT,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                languages_json TEXT NOT NULL DEFAULT '[]',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                search_index TEXT NOT NULL,
+                media_locator TEXT,
+                file_fingerprint TEXT,
+                file_size INTEGER,
+                modified_at INTEGER,
+                availability_status TEXT NOT NULL DEFAULT 'ready',
+                raw_payload_json TEXT NOT NULL DEFAULT '{}',
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (source_type, source_song_id)
+              )
+            ''');
+            await db.execute('''
+              CREATE TABLE aggregate_song_items (
+                aggregate_song_id TEXT PRIMARY KEY,
+                canonical_title TEXT NOT NULL,
+                canonical_artist TEXT NOT NULL,
+                languages_json TEXT NOT NULL DEFAULT '[]',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                search_index TEXT NOT NULL,
+                pinyin_initials TEXT NOT NULL DEFAULT '',
+                primary_source_type TEXT,
+                primary_source_song_id TEXT,
+                updated_at INTEGER NOT NULL
+              )
+            ''');
+            await db.execute('''
+              CREATE TABLE aggregate_song_links (
+                aggregate_song_id TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                source_song_id TEXT NOT NULL,
+                source_root_id TEXT,
+                match_score REAL NOT NULL DEFAULT 1.0,
+                is_primary INTEGER NOT NULL DEFAULT 0,
+                linked_at INTEGER NOT NULL,
+                PRIMARY KEY (aggregate_song_id, source_type, source_song_id)
+              )
+            ''');
+            await db.execute('''
+              CREATE TABLE aggregate_song_artists (
+                aggregate_song_id TEXT NOT NULL,
+                artist_name TEXT NOT NULL,
+                artist_name_lower TEXT NOT NULL,
+                artist_pinyin_initials TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (aggregate_song_id, artist_name)
+              )
+            ''');
+            await db.execute('''
+              CREATE TABLE aggregate_song_languages (
+                aggregate_song_id TEXT NOT NULL,
+                language TEXT NOT NULL,
+                PRIMARY KEY (aggregate_song_id, language)
+              )
+            ''');
+            await db.execute('''
+              CREATE TABLE source_sync_states (
+                source_type TEXT NOT NULL,
+                source_root_id TEXT NOT NULL,
+                sync_token TEXT,
+                last_synced_at INTEGER,
+                sync_status TEXT NOT NULL DEFAULT 'idle',
+                last_error TEXT,
+                PRIMARY KEY (source_type, source_root_id)
+              )
+            ''');
+            await db.execute('''
+              CREATE TABLE app_settings (
+                setting_key TEXT NOT NULL PRIMARY KEY,
+                setting_value TEXT
+              )
+            ''');
+          },
+        ),
+      );
+      await v4Db.insert('app_settings', <String, Object?>{
+        'setting_key': MediaIndexStore.settingSelectedDirectory,
+        'setting_value': '/kept/v4/dir',
+      });
+      await v4Db.insert('source_song_items', <String, Object?>{
+        'source_type': 'local',
+        'source_song_id': 'local-1',
+        'source_root_id': '/kept/v4/dir',
+        'title': '重庆森林',
+        'artist': 'Abc & abc',
+        'languages_json': '["国语","粤语"]',
+        'tags_json': '["经典"]',
+        'search_index': '重庆森林 abc & abc 国语 粤语',
+        'media_locator': '/kept/v4/dir/1.mp4',
+        'file_fingerprint': 'fp-1',
+        'file_size': 10,
+        'modified_at': 20,
+        'availability_status': 'ready',
+        'raw_payload_json': '{}',
+        'updated_at': 30,
+      });
+      await v4Db.insert('source_song_items', <String, Object?>{
+        'source_type': 'webdav',
+        'source_song_id': 'wd-2',
+        'source_root_id': 'webdav:/ktv',
+        'title': 'Alpha',
+        'artist': 'Zed',
+        'languages_json': '["英语"]',
+        'tags_json': '[]',
+        'search_index': 'alpha zed 英语',
+        'media_locator': '/ktv/2.mp4',
+        'file_fingerprint': 'fp-2',
+        'file_size': 11,
+        'modified_at': 21,
+        'availability_status': 'ready',
+        'raw_payload_json': '{}',
+        'updated_at': 31,
+      });
+      await v4Db.insert('aggregate_song_items', <String, Object?>{
+        'aggregate_song_id': song1Id,
+        'canonical_title': '重庆森林',
+        'canonical_artist': 'Abc & abc',
+        'languages_json': '["国语","粤语"]',
+        'tags_json': '["经典"]',
+        'search_index': '重庆森林 abc & abc 国语 粤语',
+        'pinyin_initials': 'cqsl zqsl abc',
+        'primary_source_type': 'local',
+        'primary_source_song_id': 'local-1',
+        'updated_at': 30,
+      });
+      await v4Db.insert('aggregate_song_items', <String, Object?>{
+        'aggregate_song_id': song2Id,
+        'canonical_title': 'Alpha',
+        'canonical_artist': 'Zed',
+        'languages_json': '["英语"]',
+        'tags_json': '[]',
+        'search_index': 'alpha zed 英语',
+        'pinyin_initials': 'a z',
+        'primary_source_type': 'webdav',
+        'primary_source_song_id': 'wd-2',
+        'updated_at': 31,
+      });
+      await v4Db.insert('aggregate_song_links', <String, Object?>{
+        'aggregate_song_id': song1Id,
+        'source_type': 'local',
+        'source_song_id': 'local-1',
+        'source_root_id': '/kept/v4/dir',
+        'match_score': 1.0,
+        'is_primary': 1,
+        'linked_at': 30,
+      });
+      await v4Db.insert('aggregate_song_links', <String, Object?>{
+        'aggregate_song_id': song2Id,
+        'source_type': 'webdav',
+        'source_song_id': 'wd-2',
+        'source_root_id': 'webdav:/ktv',
+        'match_score': 1.0,
+        'is_primary': 1,
+        'linked_at': 31,
+      });
+      await v4Db.insert('aggregate_song_artists', <String, Object?>{
+        'aggregate_song_id': song1Id,
+        'artist_name': 'Abc',
+        'artist_name_lower': 'abc',
+        'artist_pinyin_initials': 'abc',
+      });
+      await v4Db.insert('aggregate_song_artists', <String, Object?>{
+        'aggregate_song_id': song1Id,
+        'artist_name': 'abc',
+        'artist_name_lower': 'abc',
+        'artist_pinyin_initials': 'abc',
+      });
+      await v4Db.insert('aggregate_song_artists', <String, Object?>{
+        'aggregate_song_id': song2Id,
+        'artist_name': 'Zed',
+        'artist_name_lower': 'zed',
+        'artist_pinyin_initials': 'zed',
+      });
+      await v4Db.insert('aggregate_song_languages', <String, Object?>{
+        'aggregate_song_id': song1Id,
+        'language': '粤语',
+      });
+      await v4Db.insert('aggregate_song_languages', <String, Object?>{
+        'aggregate_song_id': song2Id,
+        'language': '英语',
+      });
+      await v4Db.close();
+
+      final MediaIndexStore upgradedStore = MediaIndexStore(
+        databasePath: dbPath,
+      );
+      addTearDown(upgradedStore.close);
+
+      expect(await upgradedStore.loadSelectedDirectory(), '/kept/v4/dir');
+      final Database db = await upgradedStore.database;
+      expect(await db.getVersion(), 5);
+
+      final List<Map<String, Object?>> journalRows = await db.rawQuery(
+        'PRAGMA journal_mode',
+      );
+      expect(journalRows.single.values.first?.toString().toLowerCase(), 'wal');
+
+      final songsPage = await upgradedStore.queryAggregateSongs(
+        pageIndex: 0,
+        pageSize: 10,
+        activeLocalRootId: '/kept/v4/dir',
+      );
+      expect(songsPage.totalCount, 2);
+      expect(songsPage.songs.map((song) => song.title), <String>[
+        'Alpha',
+        '重庆森林',
+      ]);
+
+      final exactArtistSongPage = await upgradedStore.queryAggregateSongs(
+        pageIndex: 0,
+        pageSize: 10,
+        activeLocalRootId: '/kept/v4/dir',
+        artist: 'Abc',
+      );
+      expect(exactArtistSongPage.songs.single.title, '重庆森林');
+
+      final pinyinPage = await upgradedStore.queryAggregateSongs(
+        pageIndex: 0,
+        pageSize: 10,
+        activeLocalRootId: '/kept/v4/dir',
+        language: '粤语',
+        searchQuery: 'zqsl',
+      );
+      expect(pinyinPage.songs.single.title, '重庆森林');
+
+      final artistPage = await upgradedStore.queryAggregateArtists(
+        pageIndex: 0,
+        pageSize: 10,
+        activeLocalRootId: '/kept/v4/dir',
+      );
+      expect(artistPage.totalCount, 3);
+      expect(artistPage.artists.map((artist) => artist.name), <String>[
+        'Abc',
+        'abc',
+        'Zed',
+      ]);
+
+      // Verify EXPLAIN QUERY PLAN uses covering/order indexes with zero temp B-trees.
+      Future<List<String>> explain(String sql, List<Object?> args) async {
+        final List<Map<String, Object?>> rows = await db.rawQuery(
+          'EXPLAIN QUERY PLAN $sql',
+          args,
+        );
+        return rows
+            .map((Map<String, Object?> row) => row['detail']?.toString() ?? '')
+            .toList(growable: false);
+      }
+
+      final List<String> localSongsKeysetPlan = await explain(
+        '''
+        SELECT
+          a.aggregate_song_id,
+          a.canonical_title,
+          a.canonical_artist
+        FROM aggregate_song_items a
+        WHERE EXISTS (
+          SELECT 1
+          FROM aggregate_song_links l
+          INNER JOIN source_song_items s
+            ON s.source_type = l.source_type
+           AND s.source_song_id = l.source_song_id
+          WHERE l.aggregate_song_id = a.aggregate_song_id
+            AND (l.source_type = ? AND l.source_root_id = ?)
+            AND s.availability_status = 'ready'
+        )
+          AND a.canonical_title >= ?
+          AND (
+            a.canonical_title > ?
+            OR (
+              a.canonical_title = ?
+              AND a.canonical_artist > ?
+            )
+            OR (
+              a.canonical_title = ?
+              AND a.canonical_artist = ?
+              AND a.aggregate_song_id > ?
+            )
+          )
+        ORDER BY a.canonical_title ASC,
+                 a.canonical_artist ASC,
+                 a.aggregate_song_id ASC
+        LIMIT ?
+        ''',
+        <Object?>[
+          'local',
+          '/kept/v4/dir',
+          'Alpha',
+          'Alpha',
+          'Alpha',
+          'Zed',
+          'Alpha',
+          'Zed',
+          song2Id,
+          120,
+        ],
+      );
+      final List<String> aggregatedSongsKeysetPlan = await explain(
+        '''
+        SELECT
+          a.aggregate_song_id,
+          a.canonical_title,
+          a.canonical_artist
+        FROM aggregate_song_items a
+        WHERE EXISTS (
+          SELECT 1
+          FROM aggregate_song_links l
+          INNER JOIN source_song_items s
+            ON s.source_type = l.source_type
+           AND s.source_song_id = l.source_song_id
+          WHERE l.aggregate_song_id = a.aggregate_song_id
+            AND ((l.source_type = ? AND l.source_root_id = ?) OR l.source_type != ?)
+            AND s.availability_status = 'ready'
+        )
+          AND a.canonical_title >= ?
+          AND (
+            a.canonical_title > ?
+            OR (
+              a.canonical_title = ?
+              AND a.canonical_artist > ?
+            )
+            OR (
+              a.canonical_title = ?
+              AND a.canonical_artist = ?
+              AND a.aggregate_song_id > ?
+            )
+          )
+        ORDER BY a.canonical_title ASC,
+                 a.canonical_artist ASC,
+                 a.aggregate_song_id ASC
+        LIMIT ?
+        ''',
+        <Object?>[
+          'local',
+          '/kept/v4/dir',
+          'local',
+          'Alpha',
+          'Alpha',
+          'Alpha',
+          'Zed',
+          'Alpha',
+          'Zed',
+          song2Id,
+          120,
+        ],
+      );
+      final List<String> artistsKeysetPlan = await explain(
+        '''
+        SELECT
+          aa.artist_name,
+          aa.artist_name_lower,
+          COUNT(DISTINCT aa.aggregate_song_id) AS song_count
+        FROM aggregate_song_artists aa
+        WHERE EXISTS (
+          SELECT 1
+          FROM aggregate_song_links l
+          INNER JOIN source_song_items s
+            ON s.source_type = l.source_type
+           AND s.source_song_id = l.source_song_id
+          WHERE l.aggregate_song_id = aa.aggregate_song_id
+            AND (l.source_type = ? AND l.source_root_id = ?)
+            AND s.availability_status = 'ready'
+        )
+          AND aa.artist_name >= ?
+          AND (
+            aa.artist_name > ?
+            OR aa.artist_name COLLATE BINARY > ?
+          )
+        GROUP BY aa.artist_name, aa.artist_name COLLATE BINARY
+        ORDER BY aa.artist_name ASC,
+                 aa.artist_name COLLATE BINARY ASC
+        LIMIT ?
+        ''',
+        <Object?>['local', '/kept/v4/dir', 'Abc', 'Abc', 'Abc', 120],
+      );
+
+      for (final List<String> songPlan in <List<String>>[
+        localSongsKeysetPlan,
+        aggregatedSongsKeysetPlan,
+      ]) {
+        final String joined = songPlan.join(' | ');
+        expect(
+          joined,
+          contains('USING COVERING INDEX idx_aggregate_song_order'),
+        );
+        expect(joined, isNot(contains('SCAN a')));
+        expect(joined, isNot(contains('USE TEMP B-TREE FOR ORDER BY')));
+        expect(joined, contains('idx_aggregate_links_agg_source_root'));
+      }
+      final String joinedArtistPlan = artistsKeysetPlan.join(' | ');
+      expect(joinedArtistPlan, contains('idx_aggregate_song_artists_order'));
+      expect(joinedArtistPlan, isNot(contains('USE TEMP B-TREE FOR ORDER BY')));
+      expect(joinedArtistPlan, isNot(contains('USE TEMP B-TREE FOR GROUP BY')));
     },
   );
 }

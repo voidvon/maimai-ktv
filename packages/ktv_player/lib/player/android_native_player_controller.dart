@@ -1,9 +1,5 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart';
-import 'package:flutter/services.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import 'platform_channel_player_controller.dart';
@@ -42,30 +38,26 @@ class AndroidNativePlayerController extends PlatformChannelPlayerController {
   }
 
   @override
-  Widget buildPlatformVideoView() {
-    return PlatformViewLink(
-      viewType: 'ktv/native_video_view',
-      surfaceFactory: (context, controller) {
-        return AndroidViewSurface(
-          controller: controller as AndroidViewController,
-          gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{},
-          hitTestBehavior: PlatformViewHitTestBehavior.transparent,
-        );
-      },
-      onCreatePlatformView: (params) {
-        final controller = PlatformViewsService.initExpensiveAndroidView(
-          id: params.id,
-          viewType: 'ktv/native_video_view',
-          layoutDirection: TextDirection.ltr,
-          creationParamsCodec: const StandardMessageCodec(),
-          onFocus: () => params.onFocusChanged(true),
-        );
-        controller.addOnPlatformViewCreatedListener(
-          params.onPlatformViewCreated,
-        );
-        controller.create();
-        return controller;
-      },
+  Widget buildPlatformVideoView() => _buildTextureVideoView();
+
+  @override
+  Widget? buildVideoView() => _buildTextureVideoView();
+
+  Widget _buildTextureVideoView() {
+    final activeTextureId = textureId;
+    if (activeTextureId == null) {
+      return const ColoredBox(color: Color(0xFF000000));
+    }
+    final width = videoWidth > 0 ? videoWidth.toDouble() : 16.0;
+    final height = videoHeight > 0 ? videoHeight.toDouble() : 9.0;
+    return Center(
+      child: AspectRatio(
+        aspectRatio: width / height,
+        child: Texture(
+          textureId: activeTextureId,
+          filterQuality: FilterQuality.low,
+        ),
+      ),
     );
   }
 }

@@ -3,6 +3,7 @@ import 'package:ktv2/ktv2.dart';
 
 import '../../../core/localization/localization_extensions.dart';
 import '../../../core/models/artist.dart';
+import '../../../l10n/generated/app_localizations.dart';
 
 class SongBookActionRow extends StatelessWidget {
   const SongBookActionRow({
@@ -187,6 +188,7 @@ class SongTile extends StatelessWidget {
     super.key,
     required this.title,
     required this.subtitle,
+    this.l10n,
     this.highlighted = false,
     this.compact = false,
     this.downloadProgress,
@@ -197,8 +199,56 @@ class SongTile extends StatelessWidget {
     this.onTap,
   });
 
+  static const BoxDecoration _tileDecoration = BoxDecoration(
+    color: Color(0xFF211233),
+    borderRadius: BorderRadius.all(Radius.circular(8)),
+    border: Border.fromBorderSide(BorderSide(color: Color(0xFF36244A))),
+  );
+  static const BoxDecoration _highlightedTileDecoration = BoxDecoration(
+    color: Color(0xFF33204A),
+    borderRadius: BorderRadius.all(Radius.circular(8)),
+    border: Border.fromBorderSide(BorderSide(color: Color(0xFF36244A))),
+  );
+  static const TextStyle _titleStyle = TextStyle(
+    fontSize: 11,
+    fontWeight: FontWeight.w600,
+    height: 1.1,
+    color: Color(0xEDFFF7FF),
+  );
+  static const TextStyle _compactTitleStyle = TextStyle(
+    fontSize: 10,
+    fontWeight: FontWeight.w600,
+    height: 1.1,
+    color: Color(0xEDFFF7FF),
+  );
+  static const TextStyle _subtitleStyle = TextStyle(
+    fontSize: 9,
+    fontWeight: FontWeight.w500,
+    height: 1.1,
+    color: Color(0xB8F3DAFF),
+  );
+  static const TextStyle _compactSubtitleStyle = TextStyle(
+    fontSize: 8,
+    fontWeight: FontWeight.w500,
+    height: 1.1,
+    color: Color(0xB8F3DAFF),
+  );
+  static const TextStyle _highlightedSubtitleStyle = TextStyle(
+    fontSize: 9,
+    fontWeight: FontWeight.w500,
+    height: 1.1,
+    color: Color(0xCCF3DAFF),
+  );
+  static const TextStyle _compactHighlightedSubtitleStyle = TextStyle(
+    fontSize: 8,
+    fontWeight: FontWeight.w500,
+    height: 1.1,
+    color: Color(0xCCF3DAFF),
+  );
+
   final String title;
   final String subtitle;
+  final AppLocalizations? l10n;
   final bool highlighted;
   final bool compact;
   final double? downloadProgress;
@@ -210,24 +260,21 @@ class SongTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color backgroundColor = highlighted
-        ? const Color(0x29FFFFFF)
-        : const Color(0x1AFFFFFF);
-    final Color subtitleColor = highlighted
-        ? const Color(0xCCF3DAFF)
-        : const Color(0xB8F3DAFF);
     final double? normalizedDownloadProgress = downloadProgress
         ?.clamp(0, 1)
         .toDouble();
     final double horizontalPadding = compact ? 10 : 12;
     final double verticalPadding = compact ? 4 : 5;
-    final double titleFontSize = compact ? 10 : 11;
-    final double subtitleFontSize = compact ? 8 : 9;
     final double textGap = compact ? 2 : 4;
     final double trailingGap = compact ? 6 : 8;
-    final double actionIconSize = compact ? 14 : 16;
     final double progressGap = compact ? 3 : 4;
     final double progressHeight = compact ? 2 : 2.5;
+    final TextStyle titleStyle = compact ? _compactTitleStyle : _titleStyle;
+    final TextStyle subtitleStyle = compact
+        ? (highlighted
+              ? _compactHighlightedSubtitleStyle
+              : _compactSubtitleStyle)
+        : (highlighted ? _highlightedSubtitleStyle : _subtitleStyle);
 
     return Semantics(
       button: onTap != null,
@@ -235,13 +282,9 @@ class SongTile extends StatelessWidget {
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: backgroundColor,
-            borderRadius: const BorderRadius.all(Radius.circular(8)),
-            border: const Border.fromBorderSide(
-              BorderSide(color: Color(0x1AFFFFFF)),
-            ),
-          ),
+          decoration: highlighted
+              ? _highlightedTileDecoration
+              : _tileDecoration,
           child: Padding(
             padding: EdgeInsets.fromLTRB(
               horizontalPadding,
@@ -261,47 +304,24 @@ class SongTile extends StatelessWidget {
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: <Widget>[
                             Text(
-                              context.localizedSongTitle(title),
+                              _resolveSongTitle(context, title),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: titleFontSize,
-                                fontWeight: FontWeight.w600,
-                                height: 1.1,
-                                color: const Color(0xEDFFF7FF),
-                              ),
+                              style: titleStyle,
                             ),
                             SizedBox(height: textGap),
                             Text(
-                              _localizeSongSubtitle(context, subtitle),
+                              _resolveSongSubtitle(context, subtitle),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: subtitleFontSize,
-                                fontWeight: FontWeight.w500,
-                                height: 1.1,
-                                color: subtitleColor,
-                              ),
+                              style: subtitleStyle,
                             ),
                           ],
                         ),
                       ),
                       if (trailing != null) ...<Widget>[
                         SizedBox(width: trailingGap),
-                        DefaultTextStyle.merge(
-                          style: TextStyle(
-                            fontSize: compact ? 8 : 9,
-                            fontWeight: FontWeight.w600,
-                            color: const Color(0xCCFFF7FF),
-                          ),
-                          child: IconTheme.merge(
-                            data: IconThemeData(
-                              size: actionIconSize,
-                              color: const Color(0xB8F3DAFF),
-                            ),
-                            child: trailing!,
-                          ),
-                        ),
+                        trailing!,
                       ],
                     ],
                   ),
@@ -361,21 +381,36 @@ class SongTile extends StatelessWidget {
     );
   }
 
-  String _localizeSongSubtitle(BuildContext context, String rawSubtitle) {
+  String _resolveSongTitle(BuildContext context, String rawTitle) {
+    final String normalized = rawTitle.trim();
+    if (normalized.isEmpty || normalized == '未知歌曲') {
+      return (l10n ?? context.l10n).unknownSong;
+    }
+    return rawTitle;
+  }
+
+  String _resolveSongSubtitle(BuildContext context, String rawSubtitle) {
     if (rawSubtitle.trim().isEmpty) {
       return rawSubtitle;
     }
     final int separatorIndex = rawSubtitle.indexOf(' · ');
     if (separatorIndex == -1) {
-      return context.localizedArtistName(rawSubtitle);
+      return _resolveArtistName(context, rawSubtitle);
     }
     final String artistPart = rawSubtitle.substring(0, separatorIndex);
-    final String rest = rawSubtitle.substring(separatorIndex);
-    final String localizedArtist = context.localizedArtistName(artistPart);
+    final String localizedArtist = _resolveArtistName(context, artistPart);
     if (localizedArtist == artistPart) {
       return rawSubtitle;
     }
-    return '$localizedArtist$rest';
+    return '$localizedArtist${rawSubtitle.substring(separatorIndex)}';
+  }
+
+  String _resolveArtistName(BuildContext context, String artist) {
+    final String normalized = artist.trim();
+    if (normalized.isEmpty || normalized == '未识别歌手' || normalized == '未知歌手') {
+      return (l10n ?? context.l10n).unknownArtist;
+    }
+    return artist;
   }
 }
 
@@ -386,6 +421,7 @@ class SongTileIconButton extends StatelessWidget {
     this.color,
     this.onPressed,
     this.size = 28,
+    this.iconSize = 16,
     this.preserveColorWhenDisabled = false,
   });
 
@@ -393,6 +429,7 @@ class SongTileIconButton extends StatelessWidget {
   final Color? color;
   final VoidCallback? onPressed;
   final double size;
+  final double iconSize;
   final bool preserveColorWhenDisabled;
 
   @override
@@ -405,7 +442,7 @@ class SongTileIconButton extends StatelessWidget {
         onTap: onPressed,
         child: DecoratedBox(
           decoration: BoxDecoration(
-            color: isEnabled ? const Color(0x12FFFFFF) : Colors.transparent,
+            color: isEnabled ? const Color(0xFF2C1D3E) : Colors.transparent,
             shape: BoxShape.circle,
           ),
           child: SizedBox(
@@ -413,6 +450,7 @@ class SongTileIconButton extends StatelessWidget {
             height: size,
             child: Icon(
               icon,
+              size: iconSize,
               color: isEnabled || preserveColorWhenDisabled
                   ? (color ?? const Color(0xB8F3DAFF))
                   : const Color(0x7AFFF7FF),

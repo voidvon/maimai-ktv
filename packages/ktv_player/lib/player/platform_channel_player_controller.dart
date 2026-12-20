@@ -31,11 +31,17 @@ abstract class PlatformChannelPlayerController extends PlayerController {
   late final StreamSubscription<dynamic> _eventSubscription;
   late final Widget _videoView = buildPlatformVideoView();
   bool _showsVideoView = false;
+  int? _notifiedTextureId;
+  int _notifiedVideoWidth = 0;
+  int _notifiedVideoHeight = 0;
 
   String get eventErrorPrefix;
   String get initializingDiagnostics;
   String get backendDisplayName;
   NativePlayerChannels get channels => _channels;
+  int? get textureId => _stateStore.textureId;
+  int get videoWidth => _stateStore.videoWidth;
+  int get videoHeight => _stateStore.videoHeight;
 
   Widget buildPlatformVideoView();
 
@@ -125,10 +131,19 @@ abstract class PlatformChannelPlayerController extends PlayerController {
 
   void _notifyVideoViewListenersIfNeeded() {
     final showsVideoView = _stateStore.currentMediaPath != null;
-    if (_showsVideoView == showsVideoView) {
+    final nextTextureId = _stateStore.textureId;
+    final nextVideoWidth = _stateStore.videoWidth;
+    final nextVideoHeight = _stateStore.videoHeight;
+    if (_showsVideoView == showsVideoView &&
+        _notifiedTextureId == nextTextureId &&
+        _notifiedVideoWidth == nextVideoWidth &&
+        _notifiedVideoHeight == nextVideoHeight) {
       return;
     }
     _showsVideoView = showsVideoView;
+    _notifiedTextureId = nextTextureId;
+    _notifiedVideoWidth = nextVideoWidth;
+    _notifiedVideoHeight = nextVideoHeight;
     _videoViewNotifier.notifyListeners();
   }
 

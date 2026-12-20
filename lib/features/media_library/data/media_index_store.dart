@@ -71,7 +71,7 @@ class MediaIndexStore {
   final String? _databasePath;
 
   static const String _databaseName = 'ktv_media_index.db';
-  static const int _databaseVersion = 4;
+  static const int _databaseVersion = 5;
   static const int _sqlBatchSize = 400;
   static const int _maxPageCursorCacheEntries = 16;
 
@@ -636,25 +636,27 @@ class MediaIndexStore {
           a.$columnCanonicalArtist
         FROM $aggregateSongItemsTable a
         WHERE ${whereClause.sql}
+          AND a.$columnCanonicalTitle >= ?
           AND (
-            a.$columnCanonicalTitle COLLATE NOCASE > ?
+            a.$columnCanonicalTitle > ?
             OR (
-              a.$columnCanonicalTitle COLLATE NOCASE = ?
-              AND a.$columnCanonicalArtist COLLATE NOCASE > ?
+              a.$columnCanonicalTitle = ?
+              AND a.$columnCanonicalArtist > ?
             )
             OR (
-              a.$columnCanonicalTitle COLLATE NOCASE = ?
-              AND a.$columnCanonicalArtist COLLATE NOCASE = ?
+              a.$columnCanonicalTitle = ?
+              AND a.$columnCanonicalArtist = ?
               AND a.$columnAggregateSongId > ?
             )
           )
-        ORDER BY a.$columnCanonicalTitle COLLATE NOCASE ASC,
-                 a.$columnCanonicalArtist COLLATE NOCASE ASC,
+        ORDER BY a.$columnCanonicalTitle ASC,
+                 a.$columnCanonicalArtist ASC,
                  a.$columnAggregateSongId ASC
         LIMIT ?
         ''',
         <Object?>[
           ...whereClause.args,
+          cachedCursor.lastTitle,
           cachedCursor.lastTitle,
           cachedCursor.lastTitle,
           cachedCursor.lastArtist,
@@ -673,8 +675,8 @@ class MediaIndexStore {
           a.$columnCanonicalArtist
         FROM $aggregateSongItemsTable a
         WHERE ${whereClause.sql}
-        ORDER BY a.$columnCanonicalTitle COLLATE NOCASE ASC,
-                 a.$columnCanonicalArtist COLLATE NOCASE ASC,
+        ORDER BY a.$columnCanonicalTitle ASC,
+                 a.$columnCanonicalArtist ASC,
                  a.$columnAggregateSongId ASC
         LIMIT ?
         ''',
@@ -689,8 +691,8 @@ class MediaIndexStore {
           a.$columnCanonicalArtist
         FROM $aggregateSongItemsTable a
         WHERE ${whereClause.sql}
-        ORDER BY a.$columnCanonicalTitle COLLATE NOCASE ASC,
-                 a.$columnCanonicalArtist COLLATE NOCASE ASC,
+        ORDER BY a.$columnCanonicalTitle ASC,
+                 a.$columnCanonicalArtist ASC,
                  a.$columnAggregateSongId ASC
         LIMIT ? OFFSET ?
         ''',
@@ -959,7 +961,7 @@ class MediaIndexStore {
         ];
         final int totalCount = _firstIntValue(
           await db.rawQuery('''
-            SELECT COUNT(DISTINCT aa.$columnArtistName)
+            SELECT COUNT(DISTINCT aa.$columnArtistName COLLATE BINARY)
             FROM $aggregateSongArtistsTable aa
             WHERE $whereSql
             ''', whereArgs),
@@ -980,8 +982,9 @@ class MediaIndexStore {
             COUNT(DISTINCT aa.$columnAggregateSongId) AS song_count
           FROM $aggregateSongArtistsTable aa
           WHERE $whereSql
-          GROUP BY aa.$columnArtistName
-          ORDER BY aa.$columnArtistName COLLATE NOCASE ASC
+          GROUP BY aa.$columnArtistName, aa.$columnArtistName COLLATE BINARY
+          ORDER BY aa.$columnArtistName ASC,
+                   aa.$columnArtistName COLLATE BINARY ASC
           LIMIT ? OFFSET ?
           ''',
           <Object?>[
@@ -1012,8 +1015,9 @@ class MediaIndexStore {
             OR INSTR(aa.$columnArtistPinyinInitials, ?) > 0
             OR INSTR(aa.$columnArtistPinyinInitials, ?) > 0
           )
-        GROUP BY aa.$columnArtistName
-        ORDER BY aa.$columnArtistName COLLATE NOCASE ASC
+        GROUP BY aa.$columnArtistName, aa.$columnArtistName COLLATE BINARY
+        ORDER BY aa.$columnArtistName ASC,
+                 aa.$columnArtistName COLLATE BINARY ASC
         ''',
         <Object?>[
           ...baseWhereClause.args,
@@ -1087,7 +1091,7 @@ class MediaIndexStore {
     } else {
       totalCount = _firstIntValue(
         await db.rawQuery('''
-          SELECT COUNT(DISTINCT aa.$columnArtistName)
+          SELECT COUNT(DISTINCT aa.$columnArtistName COLLATE BINARY)
           FROM $aggregateSongArtistsTable aa
           WHERE ${baseWhereClause.sql}
           ''', baseWhereClause.args),
@@ -1115,16 +1119,14 @@ class MediaIndexStore {
           COUNT(DISTINCT aa.$columnAggregateSongId) AS song_count
         FROM $aggregateSongArtistsTable aa
         WHERE ${baseWhereClause.sql}
+          AND aa.$columnArtistName >= ?
           AND (
-            aa.$columnArtistName COLLATE NOCASE > ?
-            OR (
-              aa.$columnArtistName COLLATE NOCASE = ?
-              AND aa.$columnArtistName > ?
-            )
+            aa.$columnArtistName > ?
+            OR aa.$columnArtistName COLLATE BINARY > ?
           )
-        GROUP BY aa.$columnArtistName
-        ORDER BY aa.$columnArtistName COLLATE NOCASE ASC,
-                 aa.$columnArtistName ASC
+        GROUP BY aa.$columnArtistName, aa.$columnArtistName COLLATE BINARY
+        ORDER BY aa.$columnArtistName ASC,
+                 aa.$columnArtistName COLLATE BINARY ASC
         LIMIT ?
         ''',
         <Object?>[
@@ -1144,9 +1146,9 @@ class MediaIndexStore {
           COUNT(DISTINCT aa.$columnAggregateSongId) AS song_count
         FROM $aggregateSongArtistsTable aa
         WHERE ${baseWhereClause.sql}
-        GROUP BY aa.$columnArtistName
-        ORDER BY aa.$columnArtistName COLLATE NOCASE ASC,
-                 aa.$columnArtistName ASC
+        GROUP BY aa.$columnArtistName, aa.$columnArtistName COLLATE BINARY
+        ORDER BY aa.$columnArtistName ASC,
+                 aa.$columnArtistName COLLATE BINARY ASC
         LIMIT ?
         ''',
         <Object?>[...baseWhereClause.args, normalizedPageSize],
@@ -1160,9 +1162,9 @@ class MediaIndexStore {
           COUNT(DISTINCT aa.$columnAggregateSongId) AS song_count
         FROM $aggregateSongArtistsTable aa
         WHERE ${baseWhereClause.sql}
-        GROUP BY aa.$columnArtistName
-        ORDER BY aa.$columnArtistName COLLATE NOCASE ASC,
-                 aa.$columnArtistName ASC
+        GROUP BY aa.$columnArtistName, aa.$columnArtistName COLLATE BINARY
+        ORDER BY aa.$columnArtistName ASC,
+                 aa.$columnArtistName COLLATE BINARY ASC
         LIMIT ? OFFSET ?
         ''',
         <Object?>[
@@ -1469,19 +1471,24 @@ class MediaIndexStore {
   ({String clause, List<Object?> args}) _buildAvailability({
     required String? activeLocalRootId,
     bool localOnly = false,
+    String tableAlias = 's',
   }) {
     if (localOnly) {
       return (
-        clause: '(s.$columnSourceType = ? AND s.$columnSourceRootId = ?)',
+        clause:
+            '($tableAlias.$columnSourceType = ? AND $tableAlias.$columnSourceRootId = ?)',
         args: <Object?>['local', activeLocalRootId],
       );
     }
     if (activeLocalRootId == null || activeLocalRootId.trim().isEmpty) {
-      return (clause: 's.$columnSourceType != ?', args: <Object?>['local']);
+      return (
+        clause: '$tableAlias.$columnSourceType != ?',
+        args: <Object?>['local'],
+      );
     }
     return (
       clause:
-          '((s.$columnSourceType = ? AND s.$columnSourceRootId = ?) OR s.$columnSourceType != ?)',
+          '(($tableAlias.$columnSourceType = ? AND $tableAlias.$columnSourceRootId = ?) OR $tableAlias.$columnSourceType != ?)',
       args: <Object?>['local', activeLocalRootId, 'local'],
     );
   }
@@ -1499,6 +1506,7 @@ class MediaIndexStore {
         _buildAvailability(
           activeLocalRootId: activeLocalRootId,
           localOnly: localOnly,
+          tableAlias: 'l',
         );
     final String placeholders = List<String>.filled(
       aggregateSongIds.length,
@@ -1561,6 +1569,7 @@ class MediaIndexStore {
         _buildAvailability(
           activeLocalRootId: activeLocalRootId,
           localOnly: localOnly,
+          tableAlias: 'l',
         );
     final List<String> parts = <String>[
       _buildAvailabilityExistsClause(
@@ -1588,7 +1597,7 @@ class MediaIndexStore {
           SELECT 1
           FROM $aggregateSongArtistsTable aa
           WHERE aa.$columnAggregateSongId = $aggregateAlias.$columnAggregateSongId
-            AND aa.$columnArtistName = ?
+            AND aa.$columnArtistName COLLATE BINARY = ?
         )
       ''');
       args.add(normalizedArtist);
@@ -1679,6 +1688,12 @@ class MediaIndexStore {
         );
       },
       onOpen: (Database db) async {
+        if (resolvedPath != inMemoryDatabasePath) {
+          try {
+            await db.rawQuery('PRAGMA journal_mode = WAL');
+            await db.rawQuery('PRAGMA synchronous = NORMAL');
+          } catch (_) {}
+        }
         await _ensureSchema(db);
       },
     );
@@ -1693,13 +1708,97 @@ class MediaIndexStore {
     required int oldVersion,
     required int newVersion,
   }) async {
-    await _ensureSchema(db);
+    await _ensureSchema(db, createIndexes: oldVersion >= 5);
     if (oldVersion < 4 && newVersion >= 4) {
       await _rebuildDerivedAggregateIndexes(db);
     }
+    if (oldVersion < 5 && newVersion >= 5) {
+      await _migrateAggregateCollationToV5(db);
+    }
+    await _ensureIndexes(db);
   }
 
-  Future<void> _ensureSchema(DatabaseExecutor db) async {
+  Future<void> _migrateAggregateCollationToV5(DatabaseExecutor db) async {
+    await db.execute('DROP TABLE IF EXISTS ${aggregateSongItemsTable}_v5');
+    await db.execute('''
+      CREATE TABLE ${aggregateSongItemsTable}_v5 (
+        $columnAggregateSongId TEXT PRIMARY KEY,
+        $columnCanonicalTitle TEXT NOT NULL COLLATE NOCASE,
+        $columnCanonicalArtist TEXT NOT NULL COLLATE NOCASE,
+        $columnLanguagesJson TEXT NOT NULL DEFAULT '[]',
+        $columnTagsJson TEXT NOT NULL DEFAULT '[]',
+        $columnSearchIndex TEXT NOT NULL,
+        $columnPinyinInitials TEXT NOT NULL DEFAULT '',
+        $columnPrimarySourceType TEXT,
+        $columnPrimarySourceSongId TEXT,
+        $columnUpdatedAt INTEGER NOT NULL
+      )
+    ''');
+    await db.execute('''
+      INSERT INTO ${aggregateSongItemsTable}_v5 (
+        $columnAggregateSongId,
+        $columnCanonicalTitle,
+        $columnCanonicalArtist,
+        $columnLanguagesJson,
+        $columnTagsJson,
+        $columnSearchIndex,
+        $columnPinyinInitials,
+        $columnPrimarySourceType,
+        $columnPrimarySourceSongId,
+        $columnUpdatedAt
+      )
+      SELECT
+        $columnAggregateSongId,
+        $columnCanonicalTitle,
+        $columnCanonicalArtist,
+        $columnLanguagesJson,
+        $columnTagsJson,
+        $columnSearchIndex,
+        $columnPinyinInitials,
+        $columnPrimarySourceType,
+        $columnPrimarySourceSongId,
+        $columnUpdatedAt
+      FROM $aggregateSongItemsTable
+    ''');
+    await db.execute('DROP TABLE $aggregateSongItemsTable');
+    await db.execute(
+      'ALTER TABLE ${aggregateSongItemsTable}_v5 RENAME TO $aggregateSongItemsTable',
+    );
+
+    await db.execute('DROP TABLE IF EXISTS ${aggregateSongArtistsTable}_v5');
+    await db.execute('''
+      CREATE TABLE ${aggregateSongArtistsTable}_v5 (
+        $columnAggregateSongId TEXT NOT NULL,
+        $columnArtistName TEXT NOT NULL COLLATE NOCASE,
+        $columnArtistNameLower TEXT NOT NULL,
+        $columnArtistPinyinInitials TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY ($columnAggregateSongId, $columnArtistName COLLATE BINARY)
+      )
+    ''');
+    await db.execute('''
+      INSERT INTO ${aggregateSongArtistsTable}_v5 (
+        $columnAggregateSongId,
+        $columnArtistName,
+        $columnArtistNameLower,
+        $columnArtistPinyinInitials
+      )
+      SELECT
+        $columnAggregateSongId,
+        $columnArtistName,
+        $columnArtistNameLower,
+        $columnArtistPinyinInitials
+      FROM $aggregateSongArtistsTable
+    ''');
+    await db.execute('DROP TABLE $aggregateSongArtistsTable');
+    await db.execute(
+      'ALTER TABLE ${aggregateSongArtistsTable}_v5 RENAME TO $aggregateSongArtistsTable',
+    );
+  }
+
+  Future<void> _ensureSchema(
+    DatabaseExecutor db, {
+    bool createIndexes = true,
+  }) async {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS $sourceSongItemsTable (
         $columnSourceType TEXT NOT NULL,
@@ -1723,8 +1822,8 @@ class MediaIndexStore {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS $aggregateSongItemsTable (
         $columnAggregateSongId TEXT PRIMARY KEY,
-        $columnCanonicalTitle TEXT NOT NULL,
-        $columnCanonicalArtist TEXT NOT NULL,
+        $columnCanonicalTitle TEXT NOT NULL COLLATE NOCASE,
+        $columnCanonicalArtist TEXT NOT NULL COLLATE NOCASE,
         $columnLanguagesJson TEXT NOT NULL DEFAULT '[]',
         $columnTagsJson TEXT NOT NULL DEFAULT '[]',
         $columnSearchIndex TEXT NOT NULL,
@@ -1755,10 +1854,10 @@ class MediaIndexStore {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS $aggregateSongArtistsTable (
         $columnAggregateSongId TEXT NOT NULL,
-        $columnArtistName TEXT NOT NULL,
+        $columnArtistName TEXT NOT NULL COLLATE NOCASE,
         $columnArtistNameLower TEXT NOT NULL,
         $columnArtistPinyinInitials TEXT NOT NULL DEFAULT '',
-        PRIMARY KEY ($columnAggregateSongId, $columnArtistName)
+        PRIMARY KEY ($columnAggregateSongId, $columnArtistName COLLATE BINARY)
       )
     ''');
     await db.execute('''
@@ -1785,6 +1884,12 @@ class MediaIndexStore {
         $columnSettingValue TEXT
       )
     ''');
+    if (createIndexes) {
+      await _ensureIndexes(db);
+    }
+  }
+
+  Future<void> _ensureIndexes(DatabaseExecutor db) async {
     await db.execute('''
       CREATE INDEX IF NOT EXISTS idx_source_song_root
       ON $sourceSongItemsTable($columnSourceType, $columnSourceRootId, $columnTitle, $columnArtist)
@@ -1792,6 +1897,10 @@ class MediaIndexStore {
     await db.execute('''
       CREATE INDEX IF NOT EXISTS idx_aggregate_song_title
       ON $aggregateSongItemsTable($columnCanonicalTitle, $columnCanonicalArtist)
+    ''');
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_aggregate_song_order
+      ON $aggregateSongItemsTable($columnCanonicalTitle COLLATE NOCASE ASC, $columnCanonicalArtist COLLATE NOCASE ASC, $columnAggregateSongId ASC)
     ''');
     await db.execute('''
       CREATE INDEX IF NOT EXISTS idx_aggregate_links_source
@@ -1802,8 +1911,16 @@ class MediaIndexStore {
       ON $aggregateSongLinksTable($columnSourceType, $columnSourceRootId)
     ''');
     await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_aggregate_links_agg_source_root
+      ON $aggregateSongLinksTable($columnAggregateSongId, $columnSourceType, $columnSourceRootId, $columnSourceSongId)
+    ''');
+    await db.execute('''
       CREATE INDEX IF NOT EXISTS idx_aggregate_song_artists_name
       ON $aggregateSongArtistsTable($columnArtistName, $columnAggregateSongId)
+    ''');
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_aggregate_song_artists_order
+      ON $aggregateSongArtistsTable($columnArtistName COLLATE NOCASE ASC, $columnArtistName COLLATE BINARY ASC, $columnAggregateSongId ASC)
     ''');
     await db.execute('''
       CREATE INDEX IF NOT EXISTS idx_aggregate_song_artists_lower

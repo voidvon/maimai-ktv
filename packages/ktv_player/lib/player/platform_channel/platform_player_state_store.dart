@@ -18,6 +18,9 @@ class PlatformPlayerStateStore {
   int _pitchShiftSemitones = 0;
   String? _selectedAudioTrackTitle;
   int? _selectedAudioChannelCount;
+  int? _textureId;
+  int _videoWidth = 0;
+  int _videoHeight = 0;
 
   String? get currentMediaPath => _currentMediaPath;
   AudioOutputMode get audioOutputMode => _audioOutputMode;
@@ -34,6 +37,9 @@ class PlatformPlayerStateStore {
   int get pitchShiftSemitones => _pitchShiftSemitones;
   String? get selectedAudioTrackTitle => _selectedAudioTrackTitle;
   int? get selectedAudioChannelCount => _selectedAudioChannelCount;
+  int? get textureId => _textureId;
+  int get videoWidth => _videoWidth;
+  int get videoHeight => _videoHeight;
 
   PlayerState toPlayerState({required String audioModeDescription}) {
     return PlayerState(
@@ -72,6 +78,9 @@ class PlatformPlayerStateStore {
     _pitchShiftSemitones = 0;
     _selectedAudioTrackTitle = null;
     _selectedAudioChannelCount = null;
+    _textureId = null;
+    _videoWidth = 0;
+    _videoHeight = 0;
   }
 
   void applySnapshot(NativePlayerSnapshot snapshot) {
@@ -86,6 +95,9 @@ class PlatformPlayerStateStore {
     _selectedAudioTrackTitle = snapshot.selectedAudioTrackTitle;
     _selectedAudioChannelCount = snapshot.selectedAudioChannelCount;
     _playbackError = snapshot.playbackError;
+    _textureId = snapshot.textureId;
+    _videoWidth = snapshot.videoWidth;
+    _videoHeight = snapshot.videoHeight;
   }
 
   bool applyProgressUpdate({
@@ -149,5 +161,8 @@ class PlatformPlayerStateStore {
     _pitchShiftSemitones = 0;
     _selectedAudioTrackTitle = null;
     _selectedAudioChannelCount = null;
+    _textureId = null;
+    _videoWidth = 0;
+    _videoHeight = 0;
   }
 }

@@ -43,6 +43,9 @@ class LibrarySession {
     _disposed = true;
     _libraryQueryGeneration += 1;
     _activeAppendGeneration = null;
+    _resetSongBuffer();
+    _resetArtistBuffer();
+    _resetFavoriteIdBuffer();
   }
 
   final String allLanguagesLabel;
@@ -50,6 +53,14 @@ class LibrarySession {
   int _libraryQueryGeneration = 0;
   int _refreshGeneration = 0;
   int? _activeAppendGeneration;
+  List<Song> _accumulatedSongs = <Song>[];
+  Set<Song> _accumulatedSongSet = <Song>{};
+  List<Song>? _lastEmittedSongs;
+  List<Artist> _accumulatedArtists = <Artist>[];
+  Set<String> _accumulatedArtistNames = <String>{};
+  List<Artist>? _lastEmittedArtists;
+  Set<String> _accumulatedFavoriteIds = <String>{};
+  Set<String>? _lastEmittedFavoriteIds;
 
   bool _isCurrentRefresh(int generation, String? directory) =>
       !_disposed &&
@@ -257,6 +268,9 @@ class LibrarySession {
     final bool requiresLocalDirectory =
         state.libraryScope == LibraryScope.localOnly;
     if (requiresLocalDirectory && directory == null) {
+      _resetSongBuffer();
+      _resetArtistBuffer();
+      _resetFavoriteIdBuffer();
       _writeState(
         state.copyWith(
           libraryPageSongs: const <Song>[],
@@ -385,6 +399,11 @@ class LibrarySession {
         return;
       }
       final KtvState currentState = _readState();
+      if (!append) {
+        _resetSongBuffer();
+        _resetArtistBuffer();
+        _resetFavoriteIdBuffer();
+      }
       _writeState(
         append
             ? currentState.copyWith(
@@ -453,15 +472,18 @@ class LibrarySession {
       return;
     }
 
+    final KtvState currentState = _readState();
+    _resetSongBuffer();
+    _resetFavoriteIdBuffer();
     _writeState(
-      _readState().copyWith(
+      currentState.copyWith(
         libraryPageSongs: const <Song>[],
         libraryPageArtists: append
-            ? _mergeArtists(_readState().libraryPageArtists, page.artists)
-            : page.artists,
+            ? _appendArtists(currentState.libraryPageArtists, page.artists)
+            : _replaceArtists(page.artists),
         libraryFavoriteSongIds: const <String>{},
         hasConfiguredAggregatedSources:
-            _readState().hasConfiguredAggregatedSources || page.totalCount > 0,
+            currentState.hasConfiguredAggregatedSources || page.totalCount > 0,
         libraryTotalCount: page.totalCount,
         libraryPageIndex: resultPageIndex,
         libraryPageSize: resultPageSize,
@@ -469,7 +491,7 @@ class LibrarySession {
         libraryLoadMoreErrorMessage: null,
         libraryScanErrorMessage: clearErrorMessage
             ? null
-            : _readState().libraryScanErrorMessage,
+            : currentState.libraryScanErrorMessage,
       ),
     );
   }
@@ -527,17 +549,22 @@ class LibrarySession {
       return;
     }
 
+    final KtvState currentState = _readState();
+    _resetArtistBuffer();
     _writeState(
-      _readState().copyWith(
+      currentState.copyWith(
         libraryPageSongs: append
-            ? _mergeSongs(_readState().libraryPageSongs, page.songs)
-            : page.songs,
+            ? _appendSongs(currentState.libraryPageSongs, page.songs)
+            : _replaceSongs(page.songs),
         libraryPageArtists: const <Artist>[],
         libraryFavoriteSongIds: append
-            ? _mergeIds(_readState().libraryFavoriteSongIds, favoriteSongIds)
-            : Set<String>.unmodifiable(favoriteSongIds),
+            ? _appendFavoriteIds(
+                currentState.libraryFavoriteSongIds,
+                favoriteSongIds,
+              )
+            : _replaceFavoriteIds(favoriteSongIds),
         hasConfiguredAggregatedSources:
-            _readState().hasConfiguredAggregatedSources || page.totalCount > 0,
+            currentState.hasConfiguredAggregatedSources || page.totalCount > 0,
         libraryTotalCount: page.totalCount,
         libraryPageIndex: resultPageIndex,
         libraryPageSize: resultPageSize,
@@ -545,7 +572,7 @@ class LibrarySession {
         libraryLoadMoreErrorMessage: null,
         libraryScanErrorMessage: clearErrorMessage
             ? null
-            : _readState().libraryScanErrorMessage,
+            : currentState.libraryScanErrorMessage,
       ),
     );
   }
@@ -592,17 +619,22 @@ class LibrarySession {
       return;
     }
 
+    final KtvState currentState = _readState();
+    _resetArtistBuffer();
     _writeState(
-      _readState().copyWith(
+      currentState.copyWith(
         libraryPageSongs: append
-            ? _mergeSongs(_readState().libraryPageSongs, songs)
-            : songs,
+            ? _appendSongs(currentState.libraryPageSongs, songs)
+            : _replaceSongs(songs),
         libraryPageArtists: const <Artist>[],
         libraryFavoriteSongIds: append
-            ? _mergeIds(_readState().libraryFavoriteSongIds, favoriteSongIds)
-            : Set<String>.unmodifiable(favoriteSongIds),
+            ? _appendFavoriteIds(
+                currentState.libraryFavoriteSongIds,
+                favoriteSongIds,
+              )
+            : _replaceFavoriteIds(favoriteSongIds),
         hasConfiguredAggregatedSources:
-            _readState().hasConfiguredAggregatedSources || songs.isNotEmpty,
+            currentState.hasConfiguredAggregatedSources || songs.isNotEmpty,
         libraryTotalCount: totalCount,
         libraryPageIndex: resultPageIndex,
         libraryPageSize: resultPageSize,
@@ -610,7 +642,7 @@ class LibrarySession {
         libraryLoadMoreErrorMessage: null,
         libraryScanErrorMessage: clearErrorMessage
             ? null
-            : _readState().libraryScanErrorMessage,
+            : currentState.libraryScanErrorMessage,
       ),
     );
   }
@@ -663,17 +695,22 @@ class LibrarySession {
       return;
     }
 
+    final KtvState currentState = _readState();
+    _resetArtistBuffer();
     _writeState(
-      _readState().copyWith(
+      currentState.copyWith(
         libraryPageSongs: append
-            ? _mergeSongs(_readState().libraryPageSongs, songs)
-            : songs,
+            ? _appendSongs(currentState.libraryPageSongs, songs)
+            : _replaceSongs(songs),
         libraryPageArtists: const <Artist>[],
         libraryFavoriteSongIds: append
-            ? _mergeIds(_readState().libraryFavoriteSongIds, favoriteSongIds)
-            : Set<String>.unmodifiable(favoriteSongIds),
+            ? _appendFavoriteIds(
+                currentState.libraryFavoriteSongIds,
+                favoriteSongIds,
+              )
+            : _replaceFavoriteIds(favoriteSongIds),
         hasConfiguredAggregatedSources:
-            _readState().hasConfiguredAggregatedSources || songs.isNotEmpty,
+            currentState.hasConfiguredAggregatedSources || songs.isNotEmpty,
         libraryTotalCount: totalCount,
         libraryPageIndex: resultPageIndex,
         libraryPageSize: resultPageSize,
@@ -681,60 +718,151 @@ class LibrarySession {
         libraryLoadMoreErrorMessage: null,
         libraryScanErrorMessage: clearErrorMessage
             ? null
-            : _readState().libraryScanErrorMessage,
+            : currentState.libraryScanErrorMessage,
       ),
     );
   }
 
-  List<Song> _mergeSongs(List<Song> loaded, Iterable<Song> nextPage) {
-    final Iterator<Song> iterator = nextPage.iterator;
-    if (!iterator.moveNext()) {
-      return loaded;
-    }
-    final Set<Song> seen = loaded.toSet();
-    List<Song>? merged;
-    do {
-      final Song song = iterator.current;
-      if (seen.add(song)) {
-        (merged ??= List<Song>.of(loaded)).add(song);
-      }
-    } while (iterator.moveNext());
-    return merged == null ? loaded : UnmodifiableListView<Song>(merged);
+  void _resetSongBuffer() {
+    _accumulatedSongs = <Song>[];
+    _accumulatedSongSet = <Song>{};
+    _lastEmittedSongs = null;
   }
 
-  List<Artist> _mergeArtists(List<Artist> loaded, Iterable<Artist> nextPage) {
-    final Iterator<Artist> iterator = nextPage.iterator;
-    if (!iterator.moveNext()) {
-      return loaded;
-    }
-    final Set<String> seenNames = loaded
-        .map((Artist artist) => artist.name)
-        .toSet();
-    List<Artist>? merged;
-    do {
-      final Artist artist = iterator.current;
-      if (seenNames.add(artist.name)) {
-        (merged ??= List<Artist>.of(loaded)).add(artist);
-      }
-    } while (iterator.moveNext());
-    return merged == null ? loaded : UnmodifiableListView<Artist>(merged);
+  void _resetArtistBuffer() {
+    _accumulatedArtists = <Artist>[];
+    _accumulatedArtistNames = <String>{};
+    _lastEmittedArtists = null;
   }
 
-  Set<String> _mergeIds(Set<String> loaded, Iterable<String> nextPage) {
-    final Iterator<String> iterator = nextPage.iterator;
-    if (!iterator.moveNext()) {
-      return loaded;
+  void _resetFavoriteIdBuffer() {
+    _accumulatedFavoriteIds = <String>{};
+    _lastEmittedFavoriteIds = null;
+  }
+
+  List<Song> _replaceSongs(List<Song> songs) {
+    if (songs.isEmpty) {
+      _resetSongBuffer();
+      _lastEmittedSongs = const <Song>[];
+      return const <Song>[];
     }
-    Set<String>? merged;
-    do {
-      final String id = iterator.current;
-      if (merged != null) {
-        merged.add(id);
-      } else if (!loaded.contains(id)) {
-        merged = Set<String>.of(loaded)..add(id);
+    final List<Song> backing = List<Song>.of(songs);
+    _accumulatedSongs = backing;
+    _accumulatedSongSet = Set<Song>.of(backing);
+    final List<Song> snapshot = _FrozenLengthListView<Song>(
+      backing,
+      backing.length,
+    );
+    _lastEmittedSongs = snapshot;
+    return snapshot;
+  }
+
+  List<Song> _appendSongs(List<Song> currentSongs, Iterable<Song> nextPage) {
+    if (!identical(currentSongs, _lastEmittedSongs) ||
+        currentSongs.length != _accumulatedSongs.length) {
+      _accumulatedSongs = List<Song>.of(currentSongs);
+      _accumulatedSongSet = Set<Song>.of(currentSongs);
+      _lastEmittedSongs = currentSongs;
+    }
+    bool added = false;
+    for (final Song song in nextPage) {
+      if (_accumulatedSongSet.add(song)) {
+        _accumulatedSongs.add(song);
+        added = true;
       }
-    } while (iterator.moveNext());
-    return merged == null ? loaded : UnmodifiableSetView<String>(merged);
+    }
+    if (!added) {
+      return _lastEmittedSongs!;
+    }
+    final List<Song> snapshot = _FrozenLengthListView<Song>(
+      _accumulatedSongs,
+      _accumulatedSongs.length,
+    );
+    _lastEmittedSongs = snapshot;
+    return snapshot;
+  }
+
+  List<Artist> _replaceArtists(List<Artist> artists) {
+    if (artists.isEmpty) {
+      _resetArtistBuffer();
+      _lastEmittedArtists = const <Artist>[];
+      return const <Artist>[];
+    }
+    final List<Artist> backing = List<Artist>.of(artists);
+    _accumulatedArtists = backing;
+    _accumulatedArtistNames = <String>{
+      for (final Artist artist in backing) artist.name,
+    };
+    final List<Artist> snapshot = _FrozenLengthListView<Artist>(
+      backing,
+      backing.length,
+    );
+    _lastEmittedArtists = snapshot;
+    return snapshot;
+  }
+
+  List<Artist> _appendArtists(
+    List<Artist> currentArtists,
+    Iterable<Artist> nextPage,
+  ) {
+    if (!identical(currentArtists, _lastEmittedArtists) ||
+        currentArtists.length != _accumulatedArtists.length) {
+      _accumulatedArtists = List<Artist>.of(currentArtists);
+      _accumulatedArtistNames = <String>{
+        for (final Artist artist in currentArtists) artist.name,
+      };
+      _lastEmittedArtists = currentArtists;
+    }
+    bool added = false;
+    for (final Artist artist in nextPage) {
+      if (_accumulatedArtistNames.add(artist.name)) {
+        _accumulatedArtists.add(artist);
+        added = true;
+      }
+    }
+    if (!added) {
+      return _lastEmittedArtists!;
+    }
+    final List<Artist> snapshot = _FrozenLengthListView<Artist>(
+      _accumulatedArtists,
+      _accumulatedArtists.length,
+    );
+    _lastEmittedArtists = snapshot;
+    return snapshot;
+  }
+
+  Set<String> _replaceFavoriteIds(Iterable<String> nextIds) {
+    final Set<String> seeded = Set<String>.of(nextIds);
+    _accumulatedFavoriteIds = seeded;
+    final Set<String> snapshot = seeded.isEmpty
+        ? const <String>{}
+        : Set<String>.unmodifiable(seeded);
+    _lastEmittedFavoriteIds = snapshot;
+    return snapshot;
+  }
+
+  Set<String> _appendFavoriteIds(
+    Set<String> currentIds,
+    Iterable<String> nextPage,
+  ) {
+    if (!identical(currentIds, _lastEmittedFavoriteIds)) {
+      _accumulatedFavoriteIds = Set<String>.of(currentIds);
+      _lastEmittedFavoriteIds = currentIds;
+    }
+    bool added = false;
+    for (final String id in nextPage) {
+      if (_accumulatedFavoriteIds.add(id)) {
+        added = true;
+      }
+    }
+    if (!added) {
+      return _lastEmittedFavoriteIds!;
+    }
+    final Set<String> snapshot = Set<String>.unmodifiable(
+      _accumulatedFavoriteIds,
+    );
+    _lastEmittedFavoriteIds = snapshot;
+    return snapshot;
   }
 
   Future<void> _syncConfiguredSourceFlags({
@@ -747,5 +875,32 @@ class LibrarySession {
         hasConfiguredAggregatedSources: hasConfiguredAggregatedSources,
       ),
     );
+  }
+}
+
+class _FrozenLengthListView<E> extends ListBase<E> {
+  _FrozenLengthListView(this._backing, this._length)
+    : assert(_length >= 0 && _length <= _backing.length);
+
+  final List<E> _backing;
+  final int _length;
+
+  @override
+  int get length => _length;
+
+  @override
+  set length(int newLength) {
+    throw UnsupportedError('Cannot modify an unmodifiable list');
+  }
+
+  @override
+  E operator [](int index) {
+    RangeError.checkValidIndex(index, this, 'index', _length);
+    return _backing[index];
+  }
+
+  @override
+  void operator []=(int index, E value) {
+    throw UnsupportedError('Cannot modify an unmodifiable list');
   }
 }
