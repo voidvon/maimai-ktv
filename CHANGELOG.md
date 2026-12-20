@@ -8,6 +8,19 @@ The format is intentionally simple:
 - Focus on what users can perceive.
 - Avoid implementation details unless they affect usage.
 
+## [v1.0.0-alpha.10] - 2026-12-20
+
+### 变更
+
+- 大幅优化 Android 边播边滚歌单流畅度：视频输出切换为 Flutter 原生纹理渲染，避免系统混合合成带来的掉帧，并优化分页索引、增量加载、状态局部更新与卡片绘制开销。
+- 优化歌库索引、拼音首字母搜索与多数据源刷新速度，升级本地数据库结构时自动保留已有配置与曲库数据。
+- 优化 Android、Windows、macOS 与 iOS 播放器的稳定性，修复 Android `content://` 媒体缓存阻塞、Windows 播放提前结束以及 Apple 端播放状态同步问题。
+- 强化云端播放缓存管理、断点下载稳定性、安全凭据存储与多语言文案一致性。
+
+### 说明
+
+- 这是一个 Alpha 预发布版本，主要用于测试与验证。
+
 ## [v1.0.0-alpha.9] - 2026-08-22
 
 ### 新增
