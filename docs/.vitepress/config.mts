@@ -77,7 +77,8 @@ export default defineConfig({
             { text: '概览', link: '/guide/' },
             { text: '版本发布记录', link: '/release-history' },
             { text: '多平台更新策略', link: '/app_update_strategy' },
-            { text: '发版与 latest.json 维护', link: '/release_publish' }
+            { text: '发版与 latest.json 维护', link: '/release_publish' },
+            { text: '隐私权政策', link: '/privacy' }
           ]
         }
       ],
