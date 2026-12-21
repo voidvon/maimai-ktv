@@ -125,10 +125,15 @@ For `/Users/yytest/Documents/projects/ktv`:
 - publish script: `scripts/publish_github_release.sh`
 - default GitHub release repository: `voidvon/maimai-ktv`
 - Android release preference: split-per-ABI APKs
-- early releases should default to `alpha` unless the user says otherwise
+- default release channel: stable (starting from `v1.0.0`; do not default to `alpha` unless the user explicitly requests a prerelease channel)
+- version increment rule (`MAJOR.MINOR.PATCH`):
+  - normally increment `PATCH`: `X.Y.Z` -> `X.Y.(Z+1)` (e.g., `1.0.0` -> `1.0.1`)
+  - after `PATCH` reaches `20`, bump `MINOR` and reset `PATCH` to `0`: `X.Y.20` -> `X.(Y+1).0` (e.g., `1.0.20` -> `1.1.0`)
+  - when both `MINOR` and `PATCH` reach `20`, bump `MAJOR` and reset both to `0`: `X.20.20` -> `(X+1).0.0` (e.g., `1.20.20` -> `2.0.0`)
+- `pubspec.yaml` build number (`+N`): monotonically increment by `+1` on every release (e.g., `1.0.0+11` -> `1.0.1+12`)
 
 ## Example Requests
 
-- `用 $release-publisher 帮我准备下一个 alpha 版本，先写一版更新说明给我确认。`
+- `用 $release-publisher 帮我准备下一个正式版本，先写一版更新说明给我确认。`
 - `用 $release-publisher 根据上一个 release 到现在的改动，发布一个 beta 版本。`
 - `用 $release-publisher 整理这次 Android 分包发布的 changelog，并同步发到 GitHub Release。`

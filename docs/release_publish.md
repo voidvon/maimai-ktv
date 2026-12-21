@@ -49,6 +49,18 @@ https://maimai.0122.vip/latest.json
 
 如果只是某个平台单独修复，不要为了“对齐”去强行更新其他平台的 `latest.json` 条目。
 
+## 版本号递增规则
+
+自 `v1.0.0` 起，默认发布正式版本（stable），不再默认发布 `alpha` 预发布版本（除非显式指定 `alpha`、`beta`、`rc`）。
+
+展示版本号 `MAJOR.MINOR.PATCH` 进位规则：
+
+- 常规发布递增 `PATCH`：`X.Y.Z` → `X.Y.(Z+1)`（例如 `1.0.0` → `1.0.1`）
+- 当 `PATCH` 为 `20` 时，`MINOR + 1`、`PATCH` 归 `0`：`X.Y.20` → `X.(Y+1).0`（例如 `1.0.20` → `1.1.0`）
+- 当 `MINOR` 和 `PATCH` 同时为 `20` 时，`MAJOR + 1`、`MINOR` 与 `PATCH` 归 `0`：`X.20.20` → `(X+1).0.0`（例如 `1.20.20` → `2.0.0`）
+
+`pubspec.yaml` 的构建号（`+buildNumber`）每次发布单调递增 `+1`（例如 `1.0.0+11` → `1.0.1+12`）。
+
 ## latest.json 的规则
 
 `docs/public/latest.json` 是统一更新入口，但它内部按平台分开记录：
