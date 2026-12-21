@@ -148,3 +148,17 @@ This file records the exact branch, commit and release link used for each publis
   - maimai-ktv-1.0.0-alpha.10-android-armeabi-v7a.apk
   - maimai-ktv-1.0.0-alpha.10-android-x86_64.apk
   - maimai-ktv-1.0.0-alpha.10-android-universal.apk
+
+## v1.0.0
+- Date: 2026-12-21
+- Title: v1.0.0
+- Repo: voidvon/maimai-ktv
+- Branch: main
+- Commit: 1a6289a (1a6289afd887303c660f459e21e5d9ba97cd075d)
+- Dirty Worktree: no
+- Release: https://github.com/voidvon/maimai-ktv/releases/tag/v1.0.0
+- Assets:
+  - maimai-ktv-1.0.0-android-arm64-v8a.apk
+  - maimai-ktv-1.0.0-android-armeabi-v7a.apk
+  - maimai-ktv-1.0.0-android-x86_64.apk
+  - maimai-ktv-1.0.0-android-universal.apk
