@@ -5,6 +5,7 @@ import '../../../core/localization/localization_extensions.dart';
 import '../application/ktv_controller.dart';
 import 'songbook_contracts.dart';
 import 'songbook_right_column.dart';
+import 'songbook_right_column_widgets.dart';
 
 export 'songbook_right_column.dart' show SongBookRightColumn;
 
@@ -50,17 +51,22 @@ class SongBookPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool showLetterKeyboard =
         MediaQuery.orientationOf(context) == Orientation.landscape;
+    final bool showInlineSearchInHeader = !showLetterKeyboard;
     final double sectionGap = showLetterKeyboard
         ? (compact ? 20 : 12)
         : (compact ? 20 : 10);
     final Widget rightColumn = SongBookRightColumn(
       controller: controller,
       compact: compact,
+      searchController: showInlineSearchInHeader ? searchController : null,
       viewModel: viewModel,
       callbacks: callbacks,
       contentListenable: contentListenable,
       viewModelBuilder: viewModelBuilder,
     );
+    if (showInlineSearchInHeader) {
+      return rightColumn;
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -135,7 +141,7 @@ class _SongBookLeftColumnState extends State<SongBookLeftColumn> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _SongBookSearchField(
+        SongBookSearchField(
           controller: widget.searchController,
           placeholder: widget.route == KtvRoute.queueList
               ? context.l10n.searchQueueHint
@@ -171,90 +177,6 @@ class SongPreviewPlaceholder extends StatelessWidget {
           end: Alignment.bottomCenter,
           colors: <Color>[Color(0xFF1C0634), Color(0xFF120520)],
         ),
-      ),
-    );
-  }
-}
-
-class _SongBookSearchField extends StatelessWidget {
-  const _SongBookSearchField({
-    required this.controller,
-    required this.placeholder,
-    required this.enableSystemKeyboard,
-    required this.onBackspacePressed,
-    required this.onClearPressed,
-  });
-
-  final TextEditingController controller;
-  final String placeholder;
-  final bool enableSystemKeyboard;
-  final VoidCallback onBackspacePressed;
-  final VoidCallback onClearPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      height: 32,
-      decoration: BoxDecoration(
-        color: const Color(0x24FFFFFF),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: <Widget>[
-          const SizedBox(width: 10),
-          const Icon(Icons.search_rounded, size: 14, color: Color(0xCCFFF2FF)),
-          const SizedBox(width: 6),
-          Expanded(
-            child: TextField(
-              controller: controller,
-              readOnly: !enableSystemKeyboard,
-              showCursor: enableSystemKeyboard,
-              enableInteractiveSelection: enableSystemKeyboard,
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: Color(0xFFFFF7FF),
-              ),
-              decoration: InputDecoration(
-                isDense: true,
-                border: InputBorder.none,
-                hintText: placeholder,
-                hintStyle: const TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w600,
-                  color: Color(0x99F2DFFF),
-                ),
-              ),
-            ),
-          ),
-          IconButton(
-            onPressed: onBackspacePressed,
-            splashRadius: 14,
-            iconSize: 14,
-            color: const Color(0xCCFFF2FF),
-            icon: const Icon(Icons.backspace_outlined),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: Material(
-              color: const Color(0x24FFFFFF),
-              shape: const CircleBorder(),
-              child: InkWell(
-                customBorder: const CircleBorder(),
-                onTap: onClearPressed,
-                child: const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: Icon(
-                    Icons.close_rounded,
-                    size: 10,
-                    color: Color(0xCCFFF2FF),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }

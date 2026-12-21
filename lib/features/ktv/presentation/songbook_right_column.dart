@@ -33,6 +33,7 @@ class SongBookRightColumn extends StatefulWidget {
     required this.viewModel,
     required this.callbacks,
     this.compact = false,
+    this.searchController,
     this.contentListenable,
     this.viewModelBuilder,
   });
@@ -41,6 +42,7 @@ class SongBookRightColumn extends StatefulWidget {
   final SongBookViewModel viewModel;
   final SongBookCallbacks callbacks;
   final bool compact;
+  final TextEditingController? searchController;
   final Listenable? contentListenable;
   final SongBookViewModel Function()? viewModelBuilder;
 
@@ -374,7 +376,8 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
         const SizedBox(height: 8),
         ListenableBuilder(
           listenable: _headerNotifier,
-          builder: (BuildContext context, _) => _buildHeader(context),
+          builder: (BuildContext context, _) =>
+              _buildHeader(context, isLandscape: isLandscape),
         ),
         if (widget.compact)
           ListenableBuilder(
@@ -415,83 +418,218 @@ class _SongBookRightColumnState extends State<SongBookRightColumn> {
     );
   }
 
-  Widget _buildHeader(BuildContext context) {
+  Widget _buildHeader(BuildContext context, {required bool isLandscape}) {
     final AppLocalizations l10n = context.l10n;
     final bool isQueueRoute = _navigation.route == KtvRoute.queueList;
+    final String breadcrumbText = _resolveBreadcrumbLabel(
+      l10n,
+      currentPageOnly: !isLandscape,
+    );
+    final Widget backButton = ActionPill(
+      label: l10n.back,
+      icon: Icons.arrow_back_ios_new_rounded,
+      onPressed: _navigationCallbacks.onBackPressed,
+      padding: EdgeInsets.fromLTRB(8, 5, isLandscape ? 14 : 12, 5),
+    );
+    final Widget breadcrumbTextWidget = Text(
+      breadcrumbText,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(
+        fontSize: 13,
+        fontWeight: FontWeight.w700,
+        color: Color(0xEBFFF7FF),
+      ),
+    );
+
+    if (isLandscape) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              if (isQueueRoute) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: <Widget>[
+                    backButton,
+                    const SizedBox(width: 10),
+                    Expanded(child: breadcrumbTextWidget),
+                  ],
+                );
+              }
+              final double availableWidth = constraints.maxWidth;
+              final double maxBreadcrumbWidth = availableWidth.isFinite
+                  ? math.max(
+                      48.0,
+                      math.min(
+                        (availableWidth * 0.36).clamp(72.0, 260.0).toDouble(),
+                        availableWidth - 200.0,
+                      ),
+                    )
+                  : 260.0;
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  backButton,
+                  const SizedBox(width: 10),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxBreadcrumbWidth),
+                    child: breadcrumbTextWidget,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: _buildLanguageTabs(l10n),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+          SizedBox(height: isQueueRoute ? 8 : 12),
+        ],
+      );
+    }
+
+    final TextEditingController? inlineSearchController =
+        widget.searchController;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        Row(
-          children: <Widget>[
-            ActionPill(
-              label: l10n.back,
-              icon: Icons.arrow_back_ios_new_rounded,
-              onPressed: _navigationCallbacks.onBackPressed,
-              padding: const EdgeInsets.fromLTRB(8, 5, 14, 5),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                _localizedBreadcrumb(l10n, _navigation.breadcrumbLabel),
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xEBFFF7FF),
+        LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            if (inlineSearchController == null) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  backButton,
+                  const SizedBox(width: 10),
+                  Expanded(child: breadcrumbTextWidget),
+                ],
+              );
+            }
+            final double availableWidth = constraints.maxWidth;
+            final double maxBreadcrumbWidth = availableWidth.isFinite
+                ? math.max(
+                    40.0,
+                    math.min(
+                      (availableWidth * 0.28).clamp(48.0, 140.0).toDouble(),
+                      availableWidth - 180.0,
+                    ),
+                  )
+                : 120.0;
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                backButton,
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: maxBreadcrumbWidth),
+                  child: breadcrumbTextWidget,
                 ),
-              ),
-            ),
-          ],
+                const SizedBox(width: 8),
+                Expanded(
+                  child: SongBookSearchField(
+                    controller: inlineSearchController,
+                    placeholder: _resolveSearchPlaceholder(l10n),
+                    enableSystemKeyboard: true,
+                    onBackspacePressed:
+                        _libraryCallbacks.onRemoveSearchCharacter,
+                    onClearPressed: _libraryCallbacks.onClearSearch,
+                  ),
+                ),
+              ],
+            );
+          },
         ),
         const SizedBox(height: 8),
         if (!isQueueRoute) ...<Widget>[
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: _languageTabs
-                  .map((String language) {
-                    final bool selected = language == _library.selectedLanguage;
-                    return Padding(
-                      padding: EdgeInsets.only(
-                        right: language == _languageTabs.last ? 0 : 4,
-                      ),
-                      child: Material(
-                        color: selected
-                            ? const Color(0x14FFFFFF)
-                            : const Color(0x0AFFFFFF),
-                        borderRadius: BorderRadius.circular(10),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(10),
-                          onTap: () =>
-                              _libraryCallbacks.onLanguageSelected(language),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 3,
-                            ),
-                            child: Text(
-                              _localizedLanguageLabel(l10n, language),
-                              style: TextStyle(
-                                fontSize: 9,
-                                fontWeight: selected
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                                color: selected
-                                    ? const Color(0xFFFF625E)
-                                    : const Color(0xB8FFF0FF),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  })
-                  .toList(growable: false),
-            ),
-          ),
+          _buildLanguageTabs(l10n),
           const SizedBox(height: 12),
         ],
       ],
+    );
+  }
+
+  Widget _buildLanguageTabs(AppLocalizations l10n) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: _languageTabs
+            .map((String language) {
+              final bool selected = language == _library.selectedLanguage;
+              return Padding(
+                padding: EdgeInsets.only(
+                  right: language == _languageTabs.last ? 0 : 4,
+                ),
+                child: Material(
+                  color: selected
+                      ? const Color(0x14FFFFFF)
+                      : const Color(0x0AFFFFFF),
+                  borderRadius: BorderRadius.circular(10),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => _libraryCallbacks.onLanguageSelected(language),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 3,
+                      ),
+                      child: Text(
+                        _localizedLanguageLabel(l10n, language),
+                        style: TextStyle(
+                          fontSize: 9,
+                          fontWeight: selected
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                          color: selected
+                              ? const Color(0xFFFF625E)
+                              : const Color(0xB8FFF0FF),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            })
+            .toList(growable: false),
+      ),
+    );
+  }
+
+  String _resolveSearchPlaceholder(AppLocalizations l10n) {
+    if (_navigation.route == KtvRoute.queueList) {
+      return l10n.searchQueueHint;
+    }
+    if (_navigation.songBookMode == SongBookMode.artists &&
+        _navigation.selectedArtist == null) {
+      return l10n.searchArtistHint;
+    }
+    return l10n.searchSongHint;
+  }
+
+  String _resolveBreadcrumbLabel(
+    AppLocalizations l10n, {
+    required bool currentPageOnly,
+  }) {
+    if (currentPageOnly &&
+        _navigation.route == KtvRoute.songBook &&
+        _navigation.selectedArtist != null &&
+        _navigation.selectedArtist!.trim().isNotEmpty) {
+      return _localizeBreadcrumbSegment(
+        l10n,
+        _navigation.selectedArtist!.trim(),
+      );
+    }
+    return _localizedBreadcrumb(
+      l10n,
+      _navigation.breadcrumbLabel,
+      currentPageOnly: currentPageOnly,
     );
   }
 
@@ -989,20 +1127,36 @@ String _localizedLanguageLabel(AppLocalizations l10n, String language) {
   };
 }
 
-String _localizedBreadcrumb(AppLocalizations l10n, String breadcrumb) {
-  return breadcrumb
+String _localizedBreadcrumb(
+  AppLocalizations l10n,
+  String breadcrumb, {
+  bool currentPageOnly = false,
+}) {
+  final List<String> segments = breadcrumb
       .split(' / ')
-      .map((String segment) {
-        return switch (segment) {
-          '主页' => l10n.home,
-          '歌名' => l10n.songTitle,
-          '歌星' => l10n.artist,
-          '本地' => l10n.local,
-          '收藏' => l10n.favorites,
-          '常唱' => l10n.frequent,
-          '已点' => l10n.queued,
-          _ => segment,
-        };
-      })
-      .join(' / ');
+      .map((String segment) => segment.trim())
+      .where((String segment) => segment.isNotEmpty)
+      .map((String segment) => _localizeBreadcrumbSegment(l10n, segment))
+      .toList(growable: false);
+  if (segments.isEmpty) {
+    return '';
+  }
+  if (currentPageOnly) {
+    return segments.last;
+  }
+  return segments.join(' / ');
+}
+
+String _localizeBreadcrumbSegment(AppLocalizations l10n, String segment) {
+  return switch (segment) {
+    '主页' => l10n.home,
+    '歌名' => l10n.songTitle,
+    '歌星' => l10n.artist,
+    '本地' => l10n.local,
+    '收藏' => l10n.favorites,
+    '常唱' => l10n.frequent,
+    '已点' => l10n.queued,
+    '未识别歌手' || '未知歌手' => l10n.unknownArtist,
+    _ => segment,
+  };
 }

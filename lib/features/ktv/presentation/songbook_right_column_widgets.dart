@@ -619,3 +619,101 @@ class EmptyContentCard extends StatelessWidget {
     );
   }
 }
+
+class SongBookSearchField extends StatelessWidget {
+  const SongBookSearchField({
+    super.key,
+    required this.controller,
+    required this.placeholder,
+    required this.enableSystemKeyboard,
+    required this.onBackspacePressed,
+    required this.onClearPressed,
+  });
+
+  final TextEditingController controller;
+  final String placeholder;
+  final bool enableSystemKeyboard;
+  final VoidCallback onBackspacePressed;
+  final VoidCallback onClearPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 32,
+      decoration: BoxDecoration(
+        color: const Color(0x24FFFFFF),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          const SizedBox(width: 8),
+          const Icon(Icons.search_rounded, size: 14, color: Color(0xCCFFF2FF)),
+          const SizedBox(width: 6),
+          Expanded(
+            child: TextField(
+              controller: controller,
+              readOnly: !enableSystemKeyboard,
+              showCursor: enableSystemKeyboard,
+              enableInteractiveSelection: enableSystemKeyboard,
+              maxLines: 1,
+              textAlignVertical: TextAlignVertical.center,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFFFFF7FF),
+              ),
+              decoration: InputDecoration(
+                isCollapsed: true,
+                border: InputBorder.none,
+                hintText: placeholder,
+                hintMaxLines: 1,
+                hintStyle: const TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0x99F2DFFF),
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            onPressed: onBackspacePressed,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 26, height: 26),
+            style: IconButton.styleFrom(
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(26, 26),
+              fixedSize: const Size(26, 26),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            splashRadius: 14,
+            iconSize: 14,
+            color: const Color(0xCCFFF2FF),
+            icon: const Icon(Icons.backspace_outlined),
+          ),
+          const SizedBox(width: 2),
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: Material(
+              color: const Color(0x24FFFFFF),
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: onClearPressed,
+                child: const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 10,
+                    color: Color(0xCCFFF2FF),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
