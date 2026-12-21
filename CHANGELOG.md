@@ -8,6 +8,19 @@ The format is intentionally simple:
 - Focus on what users can perceive.
 - Avoid implementation details unless they affect usage.
 
+## [v1.0.0] - 2026-12-21
+
+### 变更
+
+- 正式发布 `v1.0.0` 稳定版本，结束 Alpha 预发布测试阶段，包含此前 Alpha 系列积累的 Android 原生纹理渲染、SQLite 曲库索引与拼音首字母搜索、多数据源（本地、WebDAV、SMB 3.x、百度网盘）及多端播放稳定性优化。
+- 优化点歌页顶部与搜索栏布局：竖屏等非横屏场景下将搜索框内联到标题栏，并仅保留当前页标题以节省空间；横屏场景下保持完整面包屑与分类标签单行对齐，窄屏下可更稳妥地展示长歌手名而不溢出。
+- 细化点歌搜索输入框的垂直居中与退格/清空按钮间距，并补全“未知歌手 / 未识别歌手”面包屑本地化文案。
+
+### 说明
+
+- 本次为 `v1.0.0` 正式版本（非 Alpha 预发布版本）。
+- Android 为主力平台，目前仅 Android 支持单音轨左右声道原唱/伴唱切换的 KTV 视频资源。
+
 ## [v1.0.0-alpha.10] - 2026-12-20
 
 ### 变更

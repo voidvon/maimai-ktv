@@ -5,7 +5,7 @@
 # 麥麥KTV
 
 [![Flutter](https://img.shields.io/badge/Flutter-3-02569B.svg?logo=flutter)](https://flutter.dev/)
-[![版本](https://img.shields.io/badge/版本-v1.0.0--alpha.10-orange.svg)](https://github.com/voidvon/maimai-ktv/releases/tag/v1.0.0-alpha.10)
+[![版本](https://img.shields.io/badge/版本-v1.0.0-brightgreen.svg)](https://github.com/voidvon/maimai-ktv/releases/tag/v1.0.0)
 [![平台](https://img.shields.io/badge/平台-Android%20%7C%20macOS%20%7C%20Windows%20%7C%20iOS-555.svg)](#下載與安裝)
 
 **適合家庭娛樂、大螢幕播放和 KTV 包廂的影片點歌應用程式。**
@@ -13,7 +13,7 @@
 [English](README.md) | [简体中文](README_CN.md) | 繁體中文
 
 <p>
-  <a href="https://github.com/voidvon/maimai-ktv/releases/tag/v1.0.0-alpha.10">下載應用程式</a> ·
+  <a href="https://github.com/voidvon/maimai-ktv/releases/tag/v1.0.0">下載應用程式</a> ·
   <a href="https://maimai.0122.vip/guide/">使用指南</a> ·
   <a href="CHANGELOG.md">更新記錄</a>
 </p>
@@ -48,9 +48,9 @@
 
 ## 下載與安裝
 
-麥麥KTV目前是用於測試的 **Alpha 預發佈版本**。請從
-[GitHub Releases](https://github.com/voidvon/maimai-ktv/releases/tag/v1.0.0-alpha.10)
-下載目前的安裝套件。
+請從
+[GitHub Releases](https://github.com/voidvon/maimai-ktv/releases/tag/v1.0.0)
+下載目前的 **v1.0.0** 正式版本安裝套件。
 
 | 平台 | 安裝套件 | 說明 |
 |---|---|---|
@@ -95,8 +95,7 @@
 - 只有 Android 支援將原唱和伴唱分別儲存在同一條音軌左右聲道中的單音軌
   KTV 影片，其他平台暫不支援這類資源。
 - iOS 安裝套件未簽署，需要使用自己的簽署或側載方式安裝。
-- 所有安裝套件均為預發佈測試版本。請備份重要的歌庫資訊，並另外保留原始
-  媒體檔案。
+- 請備份重要的歌庫資訊，並另外保留原始媒體檔案。
 - 雲端歌庫的可用性和下載速度取決於對應服務、網路環境和帳號權限。
 
 ## 介面截圖

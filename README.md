@@ -5,7 +5,7 @@
 # Maimai KTV
 
 [![Flutter](https://img.shields.io/badge/Flutter-3-02569B.svg?logo=flutter)](https://flutter.dev/)
-[![Release](https://img.shields.io/badge/release-v1.0.0--alpha.10-orange.svg)](https://github.com/voidvon/maimai-ktv/releases/tag/v1.0.0-alpha.10)
+[![Release](https://img.shields.io/badge/release-v1.0.0-brightgreen.svg)](https://github.com/voidvon/maimai-ktv/releases/tag/v1.0.0)
 [![Platforms](https://img.shields.io/badge/platforms-Android%20%7C%20macOS%20%7C%20Windows%20%7C%20iOS-555.svg)](#downloads)
 
 **A video-first karaoke songbook for home entertainment, big screens, and KTV rooms.**
@@ -13,7 +13,7 @@
 English | [简体中文](README_CN.md) | [繁體中文](README_TW.md)
 
 <p>
-  <a href="https://github.com/voidvon/maimai-ktv/releases/tag/v1.0.0-alpha.10">Download</a> ·
+  <a href="https://github.com/voidvon/maimai-ktv/releases/tag/v1.0.0">Download</a> ·
   <a href="https://maimai.0122.vip/guide/">User Guide</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
@@ -57,9 +57,8 @@ leaving the songbook.
 
 ## Downloads
 
-Maimai KTV is currently an **Alpha prerelease** intended for testing. Download
-the current packages from
-[GitHub Releases](https://github.com/voidvon/maimai-ktv/releases/tag/v1.0.0-alpha.10).
+Download the current **v1.0.0** stable release packages from
+[GitHub Releases](https://github.com/voidvon/maimai-ktv/releases/tag/v1.0.0).
 
 | Platform | Package | Notes |
 |---|---|---|
@@ -110,8 +109,8 @@ still imported with a fallback title. See the
 - Only Android currently supports karaoke videos that store original vocals
   and accompaniment as separate channels in a single audio track.
 - The iOS package is unsigned and requires your own sideloading/signing method.
-- All packages are prerelease builds. Back up important library metadata and
-  keep your original media files separately.
+- Back up important library metadata and keep your original media files
+  separately.
 - Cloud availability and download speed depend on the connected provider and
   your account permissions.
 
